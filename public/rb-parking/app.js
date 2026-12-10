@@ -447,7 +447,9 @@ function readHash() {
 (async function boot() {
   try {
     busy('loading manifest');
-    M = await (await fetch(DATA + 'manifest.json', { cache: 'no-cache' })).json();
+    const mr = await fetch(DATA + 'manifest.json', { cache: 'no-cache' });
+    if (!mr.ok) throw new Error(mr.status === 404 ? 'No data published yet. The first build is still running; check back after it finishes.' : `Data manifest failed (HTTP ${mr.status}).`);
+    M = await mr.json();
     $('#meta').textContent = `data through ${M.data_through} · ${M.counts.blocks} blocks · built ${M.built.slice(0, 10)}`;
     const mapReady = initMap();
     busy('starting DuckDB');
