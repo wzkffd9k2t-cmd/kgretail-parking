@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RB Corridor Parking Explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css">
+<style>
+:root{--bg:#0E0F11;--s1:#141619;--s2:#1B1E23;--rule:#2C2F35;--ink:#F2F2F0;--mut:#8B8F97;--acc:#F7931A;--up:#3DDC97;--down:#F0616D;--b:#7C8696;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:13px/18px Inter,system-ui,sans-serif}
+button,select,input{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:300px 1fr 360px;grid-template-rows:52px 1fr;height:100vh}
+header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--s1)}
+header h1{font:700 16px/1 Inter;margin:0;letter-spacing:-.01em}
+header .k{font:500 12px var(--mono);color:var(--acc)}
+header .meta{margin-left:auto;font:500 11px var(--mono);color:var(--mut);white-space:nowrap}
+aside{overflow:auto;border-right:1px solid var(--rule);background:var(--s1);padding:12px 14px 24px}
+#right{border-right:0;border-left:1px solid var(--rule)}
+h2{font:600 11px/1 Inter;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:18px 0 8px}
+h2:first-child{margin-top:4px}
+.seg{display:flex;flex-wrap:wrap;gap:4px}
+.seg button,.chip{background:var(--s2);border:1px solid var(--rule);border-radius:6px;padding:5px 8px;cursor:pointer;color:var(--mut)}
+.seg button[aria-pressed=true],.chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--bg);font-weight:600}
+.seg button:hover{color:var(--ink)}
+.days button{min-width:34px}
+.rng{display:grid;grid-template-columns:auto 1fr 1fr;gap:4px 6px;align-items:center}
+.rng label{font:500 11px var(--mono)}
+.rng .a{color:var(--acc)}.rng .b{color:var(--b)}
+input[type=date],select{background:var(--s2);border:1px solid var(--rule);border-radius:6px;padding:4px 6px;width:100%;color-scheme:dark}
+.hrs{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;margin-top:6px}
+.note{font-size:11px;line-height:15px;color:var(--mut);margin-top:6px}
+.note b{color:var(--ink);font-weight:500}
+#map{position:relative}
+#modes{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:5;display:flex;background:#141619f2;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+#modes button{background:none;border:0;padding:8px 14px;cursor:pointer;color:var(--mut);font-weight:600}
+#modes button+button{border-left:1px solid var(--rule)}
+#modes button[aria-pressed=true]{background:var(--acc);color:var(--bg)}
+#legend{position:absolute;left:10px;bottom:24px;z-index:5;background:#141619f2;border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font-size:11px;min-width:200px}
+#legend .bar{height:8px;border-radius:4px;margin:6px 0 3px}
+#legend .ends{display:flex;justify-content:space-between;color:var(--mut);font-family:var(--mono)}
+#busy{position:absolute;right:10px;top:10px;z-index:5;font:500 11px var(--mono);background:#141619f2;border:1px solid var(--rule);border-radius:6px;padding:5px 8px;color:var(--mut)}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.kpi{background:var(--s2);border:1px solid var(--rule);border-radius:8px;padding:8px 10px}
+.kpi .l{font-size:11px;color:var(--mut)}
+.kpi .v{font:500 20px/26px var(--mono)}
+.kpi .s{font:500 11px var(--mono);color:var(--mut)}
+.up{color:var(--up)!important}.down{color:var(--down)!important}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:4px 4px;border-bottom:1px solid var(--rule);text-align:right;white-space:nowrap}
+th{font-weight:500;color:var(--mut);font-size:11px}
+td:first-child,th:first-child{text-align:left;white-space:normal}
+td.n{font-family:var(--mono)}
+tr.clk{cursor:pointer}tr.clk:hover td{background:var(--s2)}
+.chart{background:var(--s2);border:1px solid var(--rule);border-radius:8px;padding:6px 4px 2px;margin-top:6px}
+.u-legend{font-size:11px!important;color:var(--mut)}
+.uplot{font-family:Inter,system-ui,sans-serif}
+#drawer{display:none}
+#drawer.on{display:block}
+#drawer .hd{display:flex;align-items:flex-start;gap:8px}
+#drawer .hd h3{margin:0;font:600 15px/20px Inter;flex:1}
+#drawer .x{background:var(--s2);border:1px solid var(--rule);border-radius:6px;cursor:pointer;padding:2px 8px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;margin-top:6px}
+.facts span:nth-child(odd){color:var(--mut)}
+.maplibregl-popup-content{background:var(--s1);color:var(--ink);border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font:12px/17px Inter}
+.maplibregl-popup-tip{display:none}
+.err{color:var(--down);padding:16px;font-family:var(--mono)}
+@media (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto}#right{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule);max-height:45vh}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <span class="k">kgretail.com</span><h1>RB Corridor Parking Explorer</h1>
+  <span class="meta" id="meta">loading</span>
+</header>
+
+<aside id="left">
+  <h2>Compare</h2>
+  <div class="seg" id="presets">
+    <button data-p="last13">Latest 13 wks YoY</button>
+    <button data-p="ytd">YTD vs last YTD</button>
+    <button data-p="vs2019">Last 12 mo vs 2019</button>
+    <button data-p="season">Summer vs winter</button>
+    <button data-p="full">Full history</button>
+  </div>
+  <div class="rng" style="margin-top:8px">
+    <label class="a">A</label><input type="date" id="a0"><input type="date" id="a1">
+    <label class="b">B</label><input type="date" id="b0"><input type="date" id="b1">
+  </div>
+  <div class="note" id="rngnote"></div>
+
+  <h2>Day of week</h2>
+  <div class="seg" id="dowp"><button data-d="1234567">All</button><button data-d="12345">Weekdays</button><button data-d="67">Weekends</button></div>
+  <div class="seg days" id="dows" style="margin-top:4px"></div>
+  <div class="note">Meters are enforced Mon to Sat on most blocks; Sunday volume is near zero.</div>
+
+  <h2>Time of day</h2>
+  <div class="seg" id="hrp">
+    <button data-h="0,24">All day</button><button data-h="7,10">Morning 7-10</button><button data-h="11,14">Lunch 11-2</button>
+    <button data-h="14,17">Afternoon 2-5</button><button data-h="17,21">Dinner 5-9</button><button data-h="21,2">Late 9-2</button>
+  </div>
+  <div class="hrs"><select id="h0"></select><span class="note" style="margin:0">to</span><select id="h1"></select></div>
+
+  <h2>Metric</h2>
+  <div class="seg" id="metric"><button data-m="s">Sessions / day</button><button data-m="o">Paid occupancy</button><button data-m="r">Revenue / day</button></div>
+
+  <h2>Area</h2>
+  <div class="seg" id="scope"><button data-s="rb">RB Corridor</button><button data-s="all">County-wide</button></div>
+
+  <h2>Data quality</h2>
+  <label class="note" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="incflag"> Include flagged days (feed gaps, holidays)</label>
+  <div class="note" id="qnote"></div>
+</aside>
+
+<div id="map">
+  <div id="modes"><button data-v="volume">Volume</button><button data-v="gain">Gaining</button><button data-v="loss">Losing</button><button data-v="heat">Heat</button></div>
+  <div id="legend"></div>
+  <div id="busy">starting</div>
+</div>
+
+<aside id="right">
+  <div id="summary">
+    <h2>Selection</h2>
+    <div class="kpis" id="kpis"></div>
+    <h2>Monthly trend (scope, all days and hours)</h2>
+    <div class="chart" id="trend"></div>
+    <h2>By sub-area</h2>
+    <table id="areas"></table>
+    <h2 id="movhd">Biggest movers</h2>
+    <table id="movers"></table>
+  </div>
+  <div id="drawer">
+    <div class="hd"><h3 id="dname"></h3><button class="x" id="dclose" aria-label="Close">Back</button></div>
+    <div class="facts" id="dfacts"></div>
+    <div class="kpis" id="dkpis" style="margin-top:8px"></div>
+    <h2>Monthly sessions per day, 2017 to present</h2>
+    <div class="chart" id="dtrend"></div>
+    <div class="note" id="dratenote"></div>
+    <h2>Hourly profile, selected days (all hours)</h2>
+    <div class="chart" id="dhour"></div>
+    <h2>Day of week, all days (selected hours)</h2>
+    <div class="chart" id="ddow"></div>
+  </div>
+</aside>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

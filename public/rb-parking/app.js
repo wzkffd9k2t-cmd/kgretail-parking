@@ -1,0 +1,476 @@
+/* RB Corridor Parking Explorer, Phase 1.
+ * Data: /rb-parking/data/manifest.json + hashed Parquet files (R2 via the kgretail-parking Worker, same origin, public).
+ * Engine: DuckDB-Wasm in a Web Worker. Small tables load at startup; hourly year files and the monthly cube load on
+ * first use into in-memory tables, so every later filter change is a local query.
+ *
+ * Normalization: every number is PER CLEAN DAY. A clean day is one the pipeline did not flag (ParkMobile feed gap,
+ * holiday or other isolated dip). Windows of different length or with dropped days compare fairly.
+ */
+const DUCK_VER = '1.32.0';
+const LOCAL = new URLSearchParams(location.search).has('local');   // test harness: libraries served from /vendor/
+const DATA = new URL('data/', location.href.replace(/[?#].*$/, '').replace(/[^/]*$/, '')).href;
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const DOWN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const HOURLY_MAX_DAYS = 400;            // longer windows use the monthly cube (ranges snap to whole months)
+const MIN_SESS = 20;                    // a block needs >= 20 sessions across A+B before it gets a % change
+
+let db, conn, M, BLOCKS = {}, GEO, map, popup;
+const loaded = new Set();
+const S = {
+  a: null, b: null, dows: new Set([1, 2, 3, 4, 5, 6, 7]), h: [0, 24], metric: 's', mode: 'volume', scope: 'rb',
+  inc: false, sel: null
+};
+let LAST = null;                         // last query result for the map + panels
+
+// ---------------------------------------------------------------- utils
+const fmt = (v, d = 0) => v == null || !isFinite(v) ? '-' : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = v => v == null || !isFinite(v) ? '-' : (v > 0 ? '+' : '') + (v * 100).toFixed(1) + '%';
+const cls = v => v == null || !isFinite(v) ? '' : v > 0.005 ? 'up' : v < -0.005 ? 'down' : '';
+const iso = d => d.toISOString().slice(0, 10);
+const D = s => new Date(s + 'T00:00:00Z');
+const addDays = (s, n) => iso(new Date(D(s).getTime() + n * 864e5));
+const days = (a, b) => Math.round((D(b) - D(a)) / 864e5) + 1;
+const monthStart = s => s.slice(0, 8) + '01';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function busy(t) { $('#busy').textContent = t; }
+
+async function q(sql) {
+  const r = await conn.query(sql);
+  return r.toArray().map(x => x.toJSON());
+}
+
+// ---------------------------------------------------------------- DuckDB
+async function initDuck() {
+  let duckdb, bundle;
+  if (LOCAL) {
+    duckdb = await import('/vendor/duckdb.mjs');
+    bundle = await duckdb.selectBundle({
+      mvp: { mainModule: '/vendor/duckdb-mvp.wasm', mainWorker: '/vendor/duckdb-browser-mvp.worker.js' },
+      eh: { mainModule: '/vendor/duckdb-eh.wasm', mainWorker: '/vendor/duckdb-browser-eh.worker.js' }
+    });
+  } else {
+    duckdb = await import(`https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@${DUCK_VER}/+esm`);
+    bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
+  }
+  // cross-origin worker scripts cannot be started directly: wrap in a same-origin blob
+  const wurl = URL.createObjectURL(new Blob([`importScripts("${new URL(bundle.mainWorker, location.href).href}");`], { type: 'text/javascript' }));
+  db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(wurl));
+  await db.instantiate(new URL(bundle.mainModule, location.href).href, bundle.pthreadWorker);
+  URL.revokeObjectURL(wurl);
+  conn = await db.connect();
+  db._kgProto = duckdb.DuckDBDataProtocol.HTTP;
+}
+
+async function reg(name) {                      // register one manifest file under its logical name
+  if (loaded.has('f:' + name)) return;
+  await db.registerFileURL(name, DATA + M.files[name], db._kgProto, false);
+  loaded.add('f:' + name);
+}
+async function table(tbl, name) {               // materialize a Parquet file into an in-memory table once
+  if (loaded.has('t:' + tbl)) return;
+  await reg(name);
+  await conn.query(`create table ${tbl} as select * from read_parquet('${name}')`);
+  loaded.add('t:' + tbl);
+}
+
+// ---------------------------------------------------------------- query
+function engineFor(...rs) {
+  return rs.filter(Boolean).some(r => days(r[0], r[1]) > HOURLY_MAX_DAYS) ? 'monthly' : 'hourly';
+}
+function hourCond(col) {
+  const [h0, h1] = S.h;
+  if (h0 === 0 && h1 === 24) return 'true';
+  return h0 < h1 ? `${col} >= ${h0} and ${col} < ${h1}` : `(${col} >= ${h0} or ${col} < ${h1})`;
+}
+const hoursIn = () => S.h[0] < S.h[1] ? S.h[1] - S.h[0] : 24 - S.h[0] + S.h[1];
+const dowList = () => [...S.dows].join(',') || '0';
+
+async function ensureHourly(r) {                    // load the monthly hourly files a window touches
+  const ms = []; let y = +r[0].slice(0, 4), m = +r[0].slice(5, 7);
+  const y1 = +r[1].slice(0, 4), m1 = +r[1].slice(5, 7);
+  while (y < y1 || (y === y1 && m <= m1)) {
+    const k = `${y}-${String(m).padStart(2, '0')}`;
+    if (M.hourly_months.includes(k)) { await table('h' + k.replace('-', '_'), `hourly/${k}.parquet`); ms.push(k); }
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  return ms.length ? '(' + ms.map(k => `select * from h${k.replace('-', '_')}`).join(' union all ') + ')' : null;
+}
+
+// One window -> per-block sums and the number of clean days in it
+async function windowAgg(r, eng, extraGroup = '') {
+  const dl = dowList(), g = extraGroup ? `, ${extraGroup}` : '';
+  if (eng === 'hourly') {
+    const src = await ensureHourly(r);
+    const dayCond = `q.d between date '${r[0]}' and date '${r[1]}' and q.dow in (${dl})` + (S.inc ? '' : ' and q.ok');
+    const nd = (await q(`select count(*)::int n from dq q where ${dayCond}`))[0].n;
+    if (!src) return { rows: [], nd, nByDow: {} };
+    const rows = await q(`select h.block_id${g}, sum(h.sessions)::double s, sum(h.occ_min)::double o, sum(h.rev_c)::double r
+      from ${src} h join dq q on q.d = h.d where ${dayCond} and ${hourCond('h.hr')} group by all`);
+    const nByDow = Object.fromEntries((await q(`select q.dow, count(*)::int n from dq q where ${dayCond} group by 1`)).map(x => [x.dow, x.n]));
+    return { rows, nd, nByDow };
+  }
+  await table('cube', 'cube.parquet');
+  const m0 = monthStart(r[0]), m1 = monthStart(r[1]);
+  const nd = (await q(`select coalesce(sum(ok_days),0)::int n from md where ym between date '${m0}' and date '${m1}' and dow in (${dl})`))[0].n;
+  const rows = await q(`select block_id${g.replace('h.', '')}, sum(sessions)::double s, sum(occ_min)::double o, sum(rev_c)::double r
+    from cube where ym between date '${m0}' and date '${m1}' and dow in (${dl}) and ${hourCond('hr')} group by all`);
+  const nByDow = Object.fromEntries((await q(`select dow, sum(ok_days)::int n from md where ym between date '${m0}' and date '${m1}' and dow in (${dl}) group by 1`)).map(x => [x.dow, x.n]));
+  return { rows, nd, nByDow };
+}
+
+function metricVal(sum, nd, blk) {
+  if (!nd) return null;
+  if (S.metric === 's') return sum.s / nd;
+  if (S.metric === 'r') return sum.r / 100 / nd;
+  const sp = blk?.spaces;                                  // paid occupancy: paid minutes / (spaces x minutes in window)
+  return sp ? sum.o / (sp * 60 * hoursIn() * nd) : null;
+}
+
+async function run() {
+  if (!S.a) return;
+  const t0 = performance.now();
+  busy('querying');
+  const eng = engineFor(S.a, S.b);
+  const A = await windowAgg(S.a, eng);
+  const B = S.b ? await windowAgg(S.b, eng) : null;
+  const res = new Map();
+  for (const x of A.rows) res.set(x.block_id, { a: x, b: null });
+  if (B) for (const x of B.rows) { const o = res.get(x.block_id) || { a: null, b: null }; o.b = x; res.set(x.block_id, o); }
+  const zero = { s: 0, o: 0, r: 0 };
+  const out = [];
+  for (const [id, o] of res) {
+    const blk = BLOCKS[id]; if (!blk || blk.lat == null) continue;
+    if (S.scope === 'rb' && !blk.rb) continue;
+    const va = metricVal(o.a || zero, A.nd, blk), vb = B ? metricVal(o.b || zero, B.nd, blk) : null;
+    const n = (o.a?.s || 0) + (o.b?.s || 0);
+    const chg = B && vb > 0 && n >= MIN_SESS ? va / vb - 1 : null;
+    out.push({ id, blk, va, vb, chg, sa: o.a || zero, sb: o.b || zero });
+  }
+  LAST = { eng, A, B, out, ms: performance.now() - t0 };
+  paintMap(); paintSummary(); paintNotes();
+  if (S.sel != null) openDrawer(S.sel, false);
+  busy(`${eng === 'hourly' ? 'exact days' : 'monthly cube'} · ${Math.round(LAST.ms)} ms`);
+  writeHash();
+}
+
+// ---------------------------------------------------------------- map
+const RAMP = ['#3a2a14', '#7a4a10', '#c26f0c', '#F7931A', '#ffd08a'];
+function rampColor(t) { const i = Math.min(RAMP.length - 1, Math.max(0, Math.floor(t * RAMP.length))); return RAMP[i]; }
+function divColor(c) {
+  if (c == null) return '#555a63';
+  const t = Math.max(-1, Math.min(1, c / 0.25));
+  if (t >= 0) return t > 0.6 ? '#3DDC97' : t > 0.25 ? '#2aa876' : '#2d6b55';
+  return t < -0.6 ? '#F0616D' : t < -0.25 ? '#b8495a' : '#7a3a45';
+}
+
+function initMap() {
+  map = new maplibregl.Map({
+    container: 'map', attributionControl: { compact: true }, maxZoom: 19,
+    style: {
+      version: 8,
+      glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+      sources: { ofm: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
+      layers: [
+        { id: 'bg', type: 'background', paint: { 'background-color': '#0E0F11' } },
+        { id: 'roads', type: 'line', source: 'ofm', 'source-layer': 'transportation',
+          filter: ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'], true, false],
+          paint: { 'line-color': ['match', ['get', 'class'], ['motorway', 'trunk', 'primary'], '#3a3e46', '#26292f'],
+                   'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.6, 16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 6, 3]] } }
+      ]
+    },
+    center: [-77.09, 38.889], zoom: 14
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  map.on('error', e => { if (!/openfreemap/.test(e?.error?.message || '')) console.warn(e?.error || e); });
+  return new Promise(res => map.on('load', () => {
+    map.addSource('blocks', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({ id: 'heat', type: 'heatmap', source: 'blocks', layout: { visibility: 'none' },
+      paint: { 'heatmap-weight': ['get', 'w'], 'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 12, 18, 16, 50],
+               'heatmap-intensity': 1.1, 'heatmap-opacity': 0.85,
+               'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(0,0,0,0)', 0.2, '#3a2a14', 0.45, '#c26f0c', 0.7, '#F7931A', 1, '#fff1d6'] } });
+    map.addLayer({ id: 'dots', type: 'circle', source: 'blocks',
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.55], 15, ['get', 'r'], 18, ['*', ['get', 'r'], 1.8]],
+               'circle-color': ['get', 'c'], 'circle-opacity': ['get', 'op'],
+               'circle-stroke-color': ['case', ['boolean', ['get', 'sel'], false], '#ffffff', '#0E0F11'],
+               'circle-stroke-width': ['case', ['boolean', ['get', 'sel'], false], 2.5, 0.8] } });
+    popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
+    map.on('mousemove', 'dots', e => {
+      map.getCanvas().style.cursor = 'pointer';
+      const p = e.features[0].properties;
+      popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.name)}</b><br><span style="color:#8B8F97">${esc(p.area)}</span><br>
+        A <span style="font-family:var(--mono)">${esc(p.va)}</span>${p.vb !== '' ? ` · B <span style="font-family:var(--mono)">${esc(p.vb)}</span> · <span class="${p.cc}">${esc(p.chgt)}</span>` : ''}`).addTo(map);
+    });
+    map.on('mouseleave', 'dots', () => { map.getCanvas().style.cursor = ''; popup.remove(); });
+    map.on('click', 'dots', e => openDrawer(e.features[0].properties.id, true));
+    res();
+  }));
+}
+
+function valText(v) {
+  if (v == null) return '-';
+  return S.metric === 's' ? fmt(v, v >= 100 ? 0 : 1) + '/day' : S.metric === 'r' ? '$' + fmt(v, 0) + '/day' : (v * 100).toFixed(0) + '%';
+}
+
+function paintMap() {
+  const out = LAST.out, vmax = Math.max(1e-9, ...out.map(o => o.va || 0));
+  const feats = out.map(o => {
+    const t = Math.sqrt((o.va || 0) / vmax);
+    let c = rampColor(t), op = 0.9;
+    if (S.mode === 'gain' || S.mode === 'loss') {
+      c = divColor(o.chg);
+      const hit = o.chg != null && (S.mode === 'gain' ? o.chg > 0 : o.chg < 0);
+      op = hit ? 0.95 : 0.12;
+    }
+    return { type: 'Feature', geometry: { type: 'Point', coordinates: [o.blk.lon, o.blk.lat] },
+      properties: { id: o.id, name: o.blk.name, area: o.blk.area, r: 3 + 17 * t, c, op, w: t, sel: o.id === S.sel,
+        va: valText(o.va), vb: S.b ? valText(o.vb) : '', chgt: pct(o.chg), cc: cls(o.chg) } };
+  });
+  map.getSource('blocks').setData({ type: 'FeatureCollection', features: feats });
+  map.setLayoutProperty('heat', 'visibility', S.mode === 'heat' ? 'visible' : 'none');
+  map.setLayoutProperty('dots', 'visibility', S.mode === 'heat' ? 'none' : 'visible');
+  const lg = $('#legend');
+  if (S.mode === 'gain' || S.mode === 'loss') {
+    lg.innerHTML = `<div>Change A vs B, ${S.metric === 's' ? 'sessions' : S.metric === 'r' ? 'revenue' : 'occupancy'} per clean day</div>
+      <div class="bar" style="background:linear-gradient(90deg,#F0616D,#7a3a45,#555a63,#2d6b55,#3DDC97)"></div>
+      <div class="ends"><span>-25%</span><span>0</span><span>+25%</span></div><div class="note">Circle size = A volume. Blocks under ${MIN_SESS} sessions (A+B) get no %.</div>`;
+  } else {
+    lg.innerHTML = `<div>${S.mode === 'heat' ? 'Heat' : 'Circle size and color'}: ${S.metric === 's' ? 'sessions per clean day' : S.metric === 'r' ? 'revenue per clean day' : 'paid occupancy'} (A)</div>
+      <div class="bar" style="background:linear-gradient(90deg,${RAMP.join(',')})"></div>
+      <div class="ends"><span>0</span><span>${valText(vmax)}</span></div>`;
+  }
+}
+
+// ---------------------------------------------------------------- right panel
+let charts = {};
+function chart(el, opts, data) {
+  if (charts[el]) charts[el].destroy();
+  const box = $(el); box.innerHTML = '';
+  const w = box.clientWidth - 8;
+  charts[el] = new uPlot({ width: w, height: 150, ...opts,
+    axes: (opts.axes || [{}, {}]).map(a => ({ stroke: '#8B8F97', grid: { stroke: '#2C2F35', width: 1 }, ticks: { stroke: '#2C2F35' }, font: '11px Inter', ...a })) }, data, box);
+}
+
+function totals(win, filter) {
+  let s = 0, o = 0, r = 0;
+  for (const x of win.rows) { const b = BLOCKS[x.block_id]; if (!b || !filter(b)) continue; s += x.s; o += x.o; r += x.r; }
+  return { s, o, r };
+}
+function scopeFilter() { return S.scope === 'rb' ? b => b.rb : () => true; }
+function sumVal(t, nd, spaces) {
+  if (!nd) return null;
+  if (S.metric === 's') return t.s / nd;
+  if (S.metric === 'r') return t.r / 100 / nd;
+  return spaces ? t.o / (spaces * 60 * hoursIn() * nd) : null;
+}
+function spacesOf(filter) { return Object.values(BLOCKS).filter(b => filter(b) && b.spaces).reduce((a, b) => a + b.spaces, 0); }
+
+function paintSummary() {
+  const { A, B } = LAST, f = scopeFilter(), sp = spacesOf(f);
+  const ta = totals(A, f), tb = B ? totals(B, f) : null;
+  const va = sumVal(ta, A.nd, sp), vb = B ? sumVal(tb, B.nd, sp) : null, ch = B && vb ? va / vb - 1 : null;
+  const label = S.metric === 's' ? 'Sessions / day' : S.metric === 'r' ? 'Revenue / day' : 'Paid occupancy';
+  $('#kpis').innerHTML = `
+    <div class="kpi"><div class="l">${label} · A</div><div class="v">${valText(va).replace('/day', '')}</div><div class="s">${A.nd} clean days</div></div>
+    <div class="kpi"><div class="l">${B ? 'Change vs B' : 'B not set'}</div><div class="v ${cls(ch)}">${pct(ch)}</div><div class="s">${B ? 'B ' + valText(vb).replace('/day', '') + ' · ' + B.nd + ' days' : ''}</div></div>`;
+  // sub-areas
+  const areas = {};
+  for (const o of LAST.out) { const a = o.blk.area || 'Unknown'; (areas[a] ||= { sa: { s: 0, o: 0, r: 0 }, sb: { s: 0, o: 0, r: 0 }, sp: 0 });
+    for (const k of ['s', 'o', 'r']) { areas[a].sa[k] += o.sa[k]; areas[a].sb[k] += o.sb[k]; } areas[a].sp += o.blk.spaces || 0; }
+  const rows = Object.entries(areas).map(([a, x]) => { const va = sumVal(x.sa, A.nd, x.sp), vb = B ? sumVal(x.sb, B.nd, x.sp) : null;
+    return { a, va, vb, ch: B && vb ? va / vb - 1 : null }; }).sort((x, y) => (y.va || 0) - (x.va || 0));
+  $('#areas').innerHTML = `<tr><th>Area</th><th>A</th>${B ? '<th>B</th><th>Chg</th>' : ''}</tr>` + rows.map(r =>
+    `<tr><td>${esc(r.a)}</td><td class="n">${valText(r.va).replace('/day', '')}</td>${B ? `<td class="n">${valText(r.vb).replace('/day', '')}</td><td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}</tr>`).join('');
+  // movers: biggest absolute change in per-day value
+  const mv = LAST.out.filter(o => o.chg != null).map(o => ({ ...o, d: o.va - o.vb })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 12);
+  $('#movhd').style.display = $('#movers').style.display = B ? '' : 'none';
+  $('#movers').innerHTML = `<tr><th>Block</th><th>A</th><th>B</th><th>Chg</th></tr>` + mv.map(o =>
+    `<tr class="clk" data-id="${o.id}"><td>${esc(o.blk.name)}</td><td class="n">${valText(o.va).replace('/day', '')}</td><td class="n">${valText(o.vb).replace('/day', '')}</td><td class="n ${cls(o.chg)}">${pct(o.chg)}</td></tr>`).join('');
+  $$('#movers tr.clk').forEach(tr => tr.onclick = () => openDrawer(+tr.dataset.id, true));
+  paintTrend();
+}
+
+async function paintTrend() {
+  const ids = Object.values(BLOCKS).filter(scopeFilter()).map(b => b.block_id).join(',') || '0';
+  const rows = await q(`with t as (select ym, sum(sessions)::double s from bm where block_id in (${ids}) group by 1),
+     n as (select ym, sum(ok_days)::double n from md group by 1)
+     select strftime(ym, '%Y-%m-%d') ym, s / nullif(n, 0) v from t join n using (ym) order by ym`);
+  const x = rows.map(r => D(r.ym).getTime() / 1000), y = rows.map(r => r.v);
+  chart('#trend', { series: [{}, { label: 'Sessions / clean day', stroke: '#F7931A', width: 1.5, points: { show: rows.length < 40 } }],
+    axes: [{}, { size: 56, values: (u, v) => v.map(n => fmt(n)) }], legend: { show: false } }, [x, y]);
+}
+
+function paintNotes() {
+  const { A, B, eng } = LAST;
+  const snap = eng === 'monthly' ? ' Long range: monthly cube, dates snap to whole months, flagged days always excluded.' : '';
+  $('#rngnote').innerHTML = `A ${S.a[0]} to ${S.a[1]} (${days(...S.a)} days)` + (S.b ? `<br>B ${S.b[0]} to ${S.b[1]} (${days(...S.b)} days)` : '') + snap;
+  flagNote();
+}
+async function flagNote() {
+  const w = r => `d between date '${r[0]}' and date '${r[1]}' and dow in (${dowList()})`;
+  const f = async r => (await q(`select coalesce(flag, 'ok') f, count(*)::int n from dq where ${w(r)} group by 1`)).map(x => `${x.n} ${x.f.replace('_', ' ')}`).join(', ');
+  $('#qnote').innerHTML = `A: ${await f(S.a)}` + (S.b ? `<br>B: ${await f(S.b)}` : '') +
+    `<br>Data through <b>${M.data_through}</b>. ${S.inc ? 'Flagged days are included.' : 'Flagged days are excluded and values are per clean day.'}`;
+}
+
+// ---------------------------------------------------------------- drawer
+async function openDrawer(id, fly) {
+  S.sel = id; const b = BLOCKS[id]; if (!b) return;
+  $('#summary').style.display = 'none'; $('#drawer').classList.add('on');
+  $('#dname').textContent = b.name;
+  $('#dfacts').innerHTML = [['Area', b.area], ['Est. paid spaces', b.spaces ?? '-'], ['Rate', b.rate != null ? '$' + b.rate.toFixed(2) + '/hr' : '-'],
+    ['Max stay', b.max_hours != null ? b.max_hours + ' hr' : '-'], ['Hours', b.restriction || '-'], ['Seen', `${b.first_d} to ${b.last_d}`]]
+    .map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('');
+  const o = LAST?.out.find(x => x.id === id);
+  $('#dkpis').innerHTML = `<div class="kpi"><div class="l">A</div><div class="v">${valText(o?.va)}</div></div>
+    <div class="kpi"><div class="l">vs B</div><div class="v ${cls(o?.chg)}">${pct(o?.chg)}</div><div class="s">${S.b ? 'B ' + valText(o?.vb) : ''}</div></div>`;
+  if (fly) map.easeTo({ center: [b.lon, b.lat], zoom: Math.max(map.getZoom(), 16) });
+  if (LAST) paintMap();
+  writeHash();
+
+  // trend + rate changes
+  const tr = await q(`select strftime(m.ym, '%Y-%m-%d') ym, b.sessions / nullif(m.n, 0) v
+     from (select ym, sum(ok_days)::double n from md group by 1) m left join bm b on b.ym = m.ym and b.block_id = ${id} order by m.ym`);
+  const rc = await q(`select strftime(ym, '%Y-%m-%d') ym, rate, lag(rate) over (order by ym) prev from rh where block_id = ${id} qualify prev is not null and rate <> prev`);
+  const rateX = rc.map(r => D(r.ym).getTime() / 1000);
+  chart('#dtrend', { series: [{}, { label: 'Sessions / clean day', stroke: '#F7931A', width: 1.5, spanGaps: false, points: { show: tr.length < 40 } }],
+    axes: [{}, { size: 48, values: (u, v) => v.map(n => fmt(n)) }], legend: { show: false },
+    hooks: { draw: [u => { const c = u.ctx; c.save(); c.strokeStyle = '#7C8696'; c.setLineDash([3, 3]);
+      for (const x of rateX) { const px = u.valToPos(x, 'x', true); c.beginPath(); c.moveTo(px, u.bbox.top); c.lineTo(px, u.bbox.top + u.bbox.height); c.stroke(); } c.restore(); }] } },
+    [tr.map(r => D(r.ym).getTime() / 1000), tr.map(r => r.v)]);
+  $('#dratenote').textContent = rc.length ? 'Dashed lines: rate changes (' + rc.map(r => `${r.ym.slice(0, 7)} $${r.prev.toFixed(2)} to $${r.rate.toFixed(2)}`).join('; ') + ')' : '';
+
+  // hourly profile and day-of-week, same engine and filters as the map (hours ignore the time filter here)
+  const eng = LAST?.eng || engineFor(S.a, S.b);
+  const save = S.h;
+  const prof = async r => {
+    if (!r) return null;
+    S.h = [0, 24];                                                     // hourly profile always shows all 24 hours
+    const w = await windowAgg(r, eng, 'hr'); S.h = save;
+    const byH = new Array(24).fill(0); for (const x of w.rows) if (x.block_id === id) byH[x.hr] += x.s;
+    const keep = S.dows; S.dows = new Set([1, 2, 3, 4, 5, 6, 7]);      // day-of-week chart always shows all 7 days
+    const w2 = await windowAgg(r, eng, 'dow'); S.dows = keep;
+    const byD = new Array(8).fill(0); for (const x of w2.rows) if (x.block_id === id) byD[x.dow] += x.s;
+    return { h: byH.map(v => w.nd ? v / w.nd : null), d: byD.map((v, i) => w2.nByDow[i] ? v / w2.nByDow[i] : null) };
+  };
+  const pa = await prof(S.a), pb = await prof(S.b);
+  const hx = [...Array(24).keys()];
+  const ser = [{}, { label: 'A', stroke: '#F7931A', width: 2 }]; const dat = [hx, pa.h];
+  if (pb) { ser.push({ label: 'B', stroke: '#7C8696', width: 1.5, dash: [4, 3] }); dat.push(pb.h); }
+  chart('#dhour', { scales: { x: { time: false, range: [0, 23] } }, series: ser, legend: { show: false },
+    axes: [{ splits: () => [0, 3, 6, 9, 12, 15, 18, 21], values: (u, v) => v.map(h => (h % 12 || 12) + (h < 12 ? 'a' : 'p')) },
+           { size: 40, values: (u, v) => v.map(n => fmt(n, n < 10 ? 1 : 0)) }] }, dat);
+  $('#dhour').insertAdjacentHTML('beforeend', `<div class="note" style="padding:0 6px 4px"><span style="color:#F7931A">A</span> sessions per clean day by start hour` + (pb ? ` · <span style="color:#7C8696">B dashed</span>` : '') + '</div>');
+  // day of week: plain HTML bars (A orange, B grey), per clean day of that weekday
+  const mx = Math.max(1e-9, ...[1, 2, 3, 4, 5, 6, 7].flatMap(i => [pa.d[i] || 0, pb?.d[i] || 0]));
+  $('#ddow').innerHTML = '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;align-items:end;height:130px;padding:6px 6px 0">' +
+    [1, 2, 3, 4, 5, 6, 7].map(i => `<div style="display:flex;gap:2px;align-items:end;justify-content:center;height:100%">
+      <div title="A ${fmt(pa.d[i], 1)}" style="width:40%;background:#F7931A;border-radius:2px 2px 0 0;height:${100 * (pa.d[i] || 0) / mx}%"></div>
+      ${pb ? `<div title="B ${fmt(pb.d[i], 1)}" style="width:40%;background:#7C8696;border-radius:2px 2px 0 0;height:${100 * (pb.d[i] || 0) / mx}%"></div>` : ''}</div>`).join('') +
+    '</div><div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:4px 6px 6px;font:500 11px var(--mono);color:var(--mut);text-align:center">' +
+    [1, 2, 3, 4, 5, 6, 7].map(i => `<div>${DOWN[i]}<br><span style="color:var(--ink)">${pa.d[i] == null ? '-' : fmt(pa.d[i], 0)}</span>${pb ? `<br>${pb.d[i] == null ? '-' : fmt(pb.d[i], 0)}` : ''}</div>`).join('') + '</div>';
+}
+function closeDrawer() { S.sel = null; $('#drawer').classList.remove('on'); $('#summary').style.display = ''; if (LAST) paintMap(); writeHash(); }
+
+// ---------------------------------------------------------------- presets + controls
+function preset(p) {
+  const T = M.data_through, t = D(T);
+  const lastSun = addDays(T, -((t.getUTCDay() + 7) % 7));                    // last Sunday on or before data_through
+  const prevMonthEnd = iso(new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 0)));
+  if (p === 'last13') { const a1 = lastSun, a0 = addDays(a1, -90); S.a = [a0, a1]; S.b = [addDays(a0, -364), addDays(a1, -364)]; }
+  if (p === 'ytd') { const y = T.slice(0, 4); S.a = [`${y}-01-01`, T]; S.b = [`${y - 1}-01-01`, addDays(T, -364)]; }
+  if (p === 'vs2019') { const a1 = prevMonthEnd; S.a = [addDays(a1, 1 - 365).slice(0, 8) + '01', a1]; S.b = ['2019-01-01', '2019-12-31']; }
+  if (p === 'season') {
+    let y = +T.slice(0, 4); if (T < `${y}-08-31`) y -= 1;
+    S.a = [`${y}-06-01`, `${y}-08-31`]; S.b = [`${y - 1}-12-01`, iso(new Date(Date.UTC(y, 2, 0)))];
+  }
+  if (p === 'full') { S.a = [M.first_day, T]; S.b = null; }
+  clampRanges(); syncControls(); run();
+}
+function clampRanges() {
+  const c = r => r && [r[0] < M.first_day ? M.first_day : r[0], r[1] > M.data_through ? M.data_through : r[1]];
+  S.a = c(S.a); S.b = c(S.b);
+}
+function press(sel, test) { $$(sel).forEach(b => b.setAttribute('aria-pressed', String(test(b)))); }
+function syncControls() {
+  $('#a0').value = S.a[0]; $('#a1').value = S.a[1]; $('#b0').value = S.b?.[0] || ''; $('#b1').value = S.b?.[1] || '';
+  press('#dows button', b => S.dows.has(+b.dataset.d));
+  press('#dowp button', b => [...b.dataset.d].map(Number).sort().join() === [...S.dows].sort().join());
+  press('#hrp button', b => b.dataset.h === S.h.join(','));
+  $('#h0').value = S.h[0]; $('#h1').value = S.h[1];
+  press('#metric button', b => b.dataset.m === S.metric);
+  press('#scope button', b => b.dataset.s === S.scope);
+  press('#modes button', b => b.dataset.v === S.mode);
+  $('#incflag').checked = S.inc;
+}
+function wire() {
+  $('#dows').innerHTML = DOWN.slice(1).map((d, i) => `<button data-d="${i + 1}">${d}</button>`).join('');
+  const hopt = (n, lab) => `<option value="${n}">${lab}</option>`;
+  const hl = h => h === 0 || h === 24 ? '12 AM' : h === 12 ? '12 PM' : h < 12 ? h + ' AM' : (h - 12) + ' PM';
+  $('#h0').innerHTML = [...Array(24).keys()].map(h => hopt(h, hl(h))).join('');
+  $('#h1').innerHTML = [...Array(24).keys()].map(h => hopt(h + 1, hl(h + 1))).join('');
+  $$('#presets button').forEach(b => b.onclick = () => { press('#presets button', x => x === b); preset(b.dataset.p); });
+  $$('#dows button').forEach(b => b.onclick = () => { const d = +b.dataset.d; S.dows.has(d) ? S.dows.delete(d) : S.dows.add(d); if (!S.dows.size) S.dows.add(d); syncControls(); run(); });
+  $$('#dowp button').forEach(b => b.onclick = () => { S.dows = new Set([...b.dataset.d].map(Number)); syncControls(); run(); });
+  $$('#hrp button').forEach(b => b.onclick = () => { S.h = b.dataset.h.split(',').map(Number); syncControls(); run(); });
+  $('#h0').onchange = $('#h1').onchange = () => { const h0 = +$('#h0').value, h1 = +$('#h1').value; S.h = [h0, h1 === h0 ? h0 + 1 : h1 % 24 === h0 ? 24 : h1]; syncControls(); run(); };
+  $$('#metric button').forEach(b => b.onclick = () => { S.metric = b.dataset.m; syncControls(); run(); });
+  $$('#scope button').forEach(b => b.onclick = () => { S.scope = b.dataset.s; syncControls(); run(); });
+  $$('#modes button').forEach(b => b.onclick = () => { S.mode = b.dataset.v; syncControls(); paintMap(); writeHash(); });
+  $('#incflag').onchange = e => { S.inc = e.target.checked; run(); };
+  for (const id of ['a0', 'a1', 'b0', 'b1']) $('#' + id).onchange = () => {
+    S.a = [$('#a0').value, $('#a1').value];
+    S.b = $('#b0').value && $('#b1').value ? [$('#b0').value, $('#b1').value] : null;
+    if (S.a[0] > S.a[1]) S.a.reverse(); if (S.b && S.b[0] > S.b[1]) S.b.reverse();
+    press('#presets button', () => false); clampRanges(); syncControls(); run();
+  };
+  $('#dclose').onclick = closeDrawer;
+}
+
+// shareable state in the URL hash: #a=..,..&b=..,..&d=12345&h=17,21&m=s&v=gain&s=rb&sel=123
+function writeHash() {
+  const p = new URLSearchParams({ a: S.a.join(','), d: [...S.dows].sort().join(''), h: S.h.join(','), m: S.metric, v: S.mode, s: S.scope });
+  if (S.b) p.set('b', S.b.join(',')); if (S.inc) p.set('inc', '1'); if (S.sel != null) p.set('sel', S.sel);
+  history.replaceState(null, '', location.pathname + location.search + '#' + p);
+}
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1)); if (!p.get('a')) return false;
+  S.a = p.get('a').split(','); S.b = p.get('b') ? p.get('b').split(',') : null;
+  if (p.get('d')) S.dows = new Set([...p.get('d')].map(Number));
+  if (p.get('h')) S.h = p.get('h').split(',').map(Number);
+  S.metric = p.get('m') || S.metric; S.mode = p.get('v') || S.mode; S.scope = p.get('s') || S.scope; S.inc = p.get('inc') === '1';
+  if (p.get('sel')) S.sel = +p.get('sel');
+  return true;
+}
+
+// ---------------------------------------------------------------- boot
+(async function boot() {
+  try {
+    busy('loading manifest');
+    M = await (await fetch(DATA + 'manifest.json', { cache: 'no-cache' })).json();
+    $('#meta').textContent = `data through ${M.data_through} · ${M.counts.blocks} blocks · built ${M.built.slice(0, 10)}`;
+    const mapReady = initMap();
+    busy('starting DuckDB');
+    await initDuck();
+    busy('loading tables');
+    await Promise.all([table('blocks', 'blocks.parquet'), table('dq', 'day_quality.parquet'), table('md', 'month_days.parquet'),
+      table('bm', 'block_month.parquet'), table('rh', 'rate_hist.parquet')]);
+    for (const b of await q(`select block_id, block_nbr, street, side, area, rb, lat, lon, spaces, rate, max_hours, restriction,
+        strftime(first_d, '%Y-%m-%d') first_d, strftime(last_d, '%Y-%m-%d') last_d from blocks`)) {
+      const t = s => (s || '').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+      b.name = `${b.block_nbr} ${t(b.street)}` + (b.side ? ` (${t(b.side)} side)` : '');
+      BLOCKS[b.block_id] = b;
+    }
+    await mapReady;
+    wire();
+    const fromHash = readHash();
+    if (fromHash) { clampRanges(); syncControls(); await run(); if (S.sel != null) openDrawer(S.sel, false); }
+    else { press('#presets button', b => b.dataset.p === 'last13'); preset('last13'); }
+    const rb = Object.values(BLOCKS).filter(b => b.rb && b.lat != null);
+    if (rb.length && !fromHash) map.fitBounds([[Math.min(...rb.map(b => b.lon)), Math.min(...rb.map(b => b.lat))], [Math.max(...rb.map(b => b.lon)), Math.max(...rb.map(b => b.lat))]], { padding: 40, duration: 0 });
+  } catch (e) {
+    console.error(e);
+    busy('error');
+    $('#left').insertAdjacentHTML('afterbegin', `<div class="err">${esc(e.message || e)}</div>`);
+  }
+})();

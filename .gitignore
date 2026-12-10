@@ -1,0 +1,4 @@
+node_modules/
+.wrangler/
+pipelines/parking/work/
+__pycache__/

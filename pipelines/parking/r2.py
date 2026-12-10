@@ -1,0 +1,101 @@
+"""R2 sync via the S3 API (boto3). Bucket layout:
+
+  serve/            browser files (hashed names) + serve/manifest.json   <- the Worker serves only this prefix
+  agg/              per-month intermediates (small; pulled down before every build)
+  raw/              per-day raw API copies (the immutable lake; only re-downloaded to reprocess history)
+
+  python r2.py down-agg           # before build: fetch every agg/ month not on disk
+  python r2.py up-agg YYYY-MM ... # after aggregate: push the months that changed
+  python r2.py up-raw YYYY-MM ... # push raw day files for those months
+  python r2.py publish            # upload work/out (data first, manifest last), prune serve/ files no manifest references
+"""
+import json
+import os
+import sys
+
+import boto3
+from botocore.config import Config
+
+import config as C
+
+IMMUTABLE = 'public, max-age=31536000, immutable'
+
+
+def client():
+    if not (C.R2_ACCOUNT and C.R2_KEY and C.R2_SECRET):
+        sys.exit('R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY not set')
+    return boto3.client('s3', endpoint_url=f'https://{C.R2_ACCOUNT}.r2.cloudflarestorage.com',
+                        aws_access_key_id=C.R2_KEY, aws_secret_access_key=C.R2_SECRET,
+                        region_name='auto', config=Config(retries={'max_attempts': 8, 'mode': 'standard'}))
+
+
+def keys(s3, prefix):
+    out, tok = {}, None
+    while True:
+        kw = {'Bucket': C.R2_BUCKET, 'Prefix': prefix}
+        if tok:
+            kw['ContinuationToken'] = tok
+        r = s3.list_objects_v2(**kw)
+        for o in r.get('Contents', []):
+            out[o['Key']] = o['Size']
+        if not r.get('IsTruncated'):
+            return out
+        tok = r['NextContinuationToken']
+
+
+def ctype(p):
+    return 'application/json' if p.endswith('.json') else 'application/vnd.apache.parquet'
+
+
+def down_agg(s3):
+    for k in keys(s3, 'agg/'):
+        p = os.path.join(C.WORK, k)
+        if not os.path.exists(p):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            s3.download_file(C.R2_BUCKET, k, p)
+
+
+def up_dir_months(s3, base, prefix, months):
+    for ym in months:
+        for root, _, fs in os.walk(base):
+            for f in fs:
+                if f.startswith(ym) or os.path.basename(root) == ym:
+                    p = os.path.join(root, f)
+                    k = prefix + os.path.relpath(p, base).replace(os.sep, '/')
+                    s3.upload_file(p, C.R2_BUCKET, k, ExtraArgs={'ContentType': ctype(p)})
+
+
+def publish(s3):
+    man = json.load(open(os.path.join(C.OUT, 'manifest.json')))
+    have = keys(s3, 'serve/')
+    for rel in man['files'].values():
+        k = 'serve/' + rel
+        if k not in have:                                 # hashed name: if it exists, it is identical
+            s3.upload_file(os.path.join(C.OUT, rel), C.R2_BUCKET, k,
+                           ExtraArgs={'ContentType': ctype(rel), 'CacheControl': IMMUTABLE})
+    # keep the previous manifest's files one more cycle so open browser tabs do not 404 mid-session
+    prev = set()
+    try:
+        prev = set(json.loads(s3.get_object(Bucket=C.R2_BUCKET, Key='serve/manifest.json')['Body'].read())['files'].values())
+    except Exception:  # noqa: BLE001 (first publish)
+        pass
+    s3.upload_file(os.path.join(C.OUT, 'manifest.json'), C.R2_BUCKET, 'serve/manifest.json',
+                   ExtraArgs={'ContentType': 'application/json', 'CacheControl': 'no-cache'})
+    live = set(man['files'].values()) | prev | {'manifest.json'}
+    for k in have:
+        if k[len('serve/'):] not in live:
+            s3.delete_object(Bucket=C.R2_BUCKET, Key=k)
+    print('published', man['data_through'])
+
+
+if __name__ == '__main__':
+    cmd, args = sys.argv[1], sys.argv[2:]
+    s3 = client()
+    if cmd == 'down-agg':
+        down_agg(s3)
+    elif cmd == 'up-agg':
+        up_dir_months(s3, C.AGG, 'agg/', args)
+    elif cmd == 'up-raw':
+        up_dir_months(s3, C.RAW, 'raw/', args)
+    elif cmd == 'publish':
+        publish(s3)

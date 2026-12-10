@@ -1,0 +1,41 @@
+# Weekly: re-pull the trailing 35 days, rebuild, check, publish to R2 (serve/). No site redeploy needed:
+# the app reads serve/manifest.json at load. A failed pull or check stops before publish; the last good data stays live.
+name: Parking refresh
+
+on:
+  schedule:
+    - cron: '27 11 * * 2'   # Tuesdays 11:27 UTC (6:27 AM ET winter); the county feed ran ~4 days behind on Dec 10 2026
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: parking-pipeline
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r pipelines/parking/requirements.txt
+      - name: Pull, aggregate, build, check, publish
+        working-directory: pipelines/parking
+        run: python run.py refresh
+      - name: Commit block registry
+        run: |
+          git config user.name "parking-pipeline"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pipelines/parking/blocks_registry.csv
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Parking block registry $(date -u +%Y-%m-%d)"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 10; done
+          exit 1

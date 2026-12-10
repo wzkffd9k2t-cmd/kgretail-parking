@@ -1,0 +1,68 @@
+"""Orchestrator.
+
+  python run.py backfill 2017-01 2018-12     pull + aggregate those months, push raw/agg to R2 (no publish)
+  python run.py refresh                      weekly: re-pull trailing 35 days, re-aggregate touched months,
+                                             fetch all agg months, build, check, publish
+  python run.py local                        build + check from whatever is in work/ (no network, no R2)
+Add --no-r2 to any mode to skip R2 (local testing).
+"""
+import datetime as dt
+import sys
+
+import aggregate
+import build
+import check
+import config as C
+import pull
+
+
+def months_between(a, b):
+    y, m = a
+    while (y, m) <= b:
+        yield f'{y:04d}-{m:02d}'
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+def main():
+    argv = [a for a in sys.argv[1:] if not a.startswith('--')]
+    use_r2 = '--no-r2' not in sys.argv
+    mode = argv[0] if argv else 'refresh'
+    s3 = None
+    if use_r2:
+        import r2
+        s3 = r2.client()
+
+    if mode == 'backfill':
+        a = tuple(map(int, argv[1].split('-'))); b = tuple(map(int, argv[2].split('-')))
+        ms = list(months_between(a, b))
+        for ym in ms:
+            d0 = dt.date.fromisoformat(ym + '-01')
+            d1 = (d0.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+            pull.pull_range(d0, d1)
+            aggregate.aggregate_month(ym)
+        if s3:
+            r2.up_dir_months(s3, C.RAW, 'raw/', ms)
+            r2.up_dir_months(s3, C.AGG, 'agg/', ms)
+        return
+
+    if mode == 'refresh':
+        today = dt.date.today()
+        d0 = today - dt.timedelta(days=C.REFRESH_DAYS)
+        if s3:
+            r2.down_agg(s3)                        # all history intermediates (small)
+        pull.pull_range(d0, today, force=True)
+        ms = sorted({(d0 + dt.timedelta(days=i)).strftime('%Y-%m') for i in range((today - d0).days + 1)})
+        for ym in ms:
+            aggregate.aggregate_month(ym)
+        if s3:
+            r2.up_dir_months(s3, C.RAW, 'raw/', ms)
+            r2.up_dir_months(s3, C.AGG, 'agg/', ms)
+
+    man = build.build()
+    check.check(man)                               # raises -> nothing published, last good data stays live
+    if s3:
+        r2.publish(s3)
+
+
+if __name__ == '__main__':
+    main()
