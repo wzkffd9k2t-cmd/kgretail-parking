@@ -1,6 +1,6 @@
 """Pull raw parking transactions one local (America/New_York) day at a time into work/raw/YYYY-MM/YYYY-MM-DD.parquet.
 
-Day boundaries are true local midnights converted to UTC (DST-correct; the old 13-week pull used a fixed 05:00Z).
+Day boundaries are local midnights: the feed stores Eastern wall-clock time mislabeled with a 'Z' suffix.
 Each call is one time slice; a slice that returns the 20,000-row cap is split in half and re-pulled.
 The feed has no unique key, so rows are de-duplicated on all columns after the day is assembled.
 
@@ -47,9 +47,10 @@ def _slice(a, b):
 
 
 def utc_bounds(day):
-    a = dt.datetime.combine(day, dt.time(0), C.TZ).astimezone(dt.timezone.utc).replace(tzinfo=None)
-    b = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0), C.TZ).astimezone(dt.timezone.utc).replace(tzinfo=None)
-    return a, b
+    """The feed's timestamps are Eastern wall-clock time with a 'Z' suffix (verified Dec 11 2026: activity runs
+    08:00-19:59 'Z' on blocks signed 8AM-8PM). So a local day is simply DAYT00:00Z to the next DAYT00:00Z."""
+    a = dt.datetime.combine(day, dt.time(0))
+    return a, a + dt.timedelta(days=1)
 
 
 def day_path(day):

@@ -325,6 +325,7 @@ async function openDrawer(id, fly) {
   $('#dkpis').innerHTML = `<div class="kpi"><div class="l">A</div><div class="v">${valText(o?.va)}</div></div>
     <div class="kpi"><div class="l">vs B</div><div class="v ${cls(o?.chg)}">${pct(o?.chg)}</div><div class="s">${S.b ? 'B ' + valText(o?.vb) : ''}</div></div>`;
   if (fly) map.easeTo({ center: [b.lon, b.lat], zoom: Math.max(map.getZoom(), 16) });
+  if (fly && window.innerWidth <= 760) $('#right').scrollIntoView({ behavior: 'smooth' });   // phone: drawer sits below the map
   if (LAST) paintMap();
   writeHash();
 

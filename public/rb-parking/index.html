@@ -69,7 +69,23 @@ tr.clk{cursor:pointer}tr.clk:hover td{background:var(--s2)}
 .maplibregl-popup-content{background:var(--s1);color:var(--ink);border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font:12px/17px Inter}
 .maplibregl-popup-tip{display:none}
 .err{color:var(--down);padding:16px;font-family:var(--mono)}
-@media (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto}#right{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule);max-height:45vh}}
+@media (max-width:760px){
+  .app{display:flex;flex-direction:column;height:auto;min-height:100vh}
+  header{flex-wrap:wrap;height:auto;padding:10px 12px;gap:2px 10px}
+  header h1{font-size:15px}
+  header .meta{margin-left:0;width:100%;white-space:normal}
+  #map{order:1;height:62vh;min-height:340px;flex:none}
+  #left{order:2;border-right:0;border-top:1px solid var(--rule);overflow:visible}
+  #right{order:3;border-left:0;border-top:1px solid var(--rule);overflow:visible;max-height:none}
+  #modes{left:8px;right:8px;transform:none;top:8px}
+  #modes button{flex:1;padding:8px 2px;font-size:12px}
+  #busy{top:52px;right:8px}
+  #legend{left:8px;bottom:8px;min-width:0;max-width:calc(100% - 16px)}
+  .maplibregl-ctrl-top-right{top:44px}
+  .rng{grid-template-columns:auto 1fr 1fr}
+  input[type=date]{min-width:0;font-size:13px}
+}
+@media (min-width:761px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto}#right{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule);max-height:45vh}}
 </style>
 </head>
 <body>

@@ -49,9 +49,10 @@ with r as (select * from read_parquet({files}, union_by_name=true))
 select
   transactionSourceCode as src,
   cast(blockNbr as integer) || '|' || upper(trim(regexp_replace(sourceStreetDisplayName, '\\s+', ' ', 'g'))) || '|' || upper(coalesce(sideDirectionName, '')) as block_key,
-  (cast(startDtm as timestamptz) at time zone 'America/New_York') as s,
-  least((cast(endDtm as timestamptz) at time zone 'America/New_York'),
-        (cast(startDtm as timestamptz) at time zone 'America/New_York') + interval {cap} minute) as e,
+  -- startDtm/endDtm are Eastern wall-clock time despite the trailing 'Z': read them as naive local timestamps
+  cast(replace(startDtm, 'Z', '') as timestamp) as s,
+  least(cast(replace(endDtm, 'Z', '') as timestamp),
+        cast(replace(startDtm, 'Z', '') as timestamp) + interval {cap} minute) as e,
   round(coalesce(try_cast(transactionAmt as double), 0) * 100)::integer as amt_c,
   metroAreaName as area,
   try_cast(latitudeCrd as double) as lat, try_cast(longitudeCrd as double) as lon,
@@ -69,7 +70,6 @@ def aggregate_month(ym):
     if not files:
         print(ym, 'no raw files'); return
     con = duckdb.connect()
-    con.execute("set timezone='America/New_York'")
     con.execute(CLEAN.format(files=files, cap=C.MAX_SESSION_MIN))
     con.execute("create temp table tx_m as select * from tx")
 
