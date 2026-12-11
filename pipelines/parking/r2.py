@@ -29,6 +29,17 @@ def client():
                         region_name='auto', config=Config(retries={'max_attempts': 8, 'mode': 'standard'}))
 
 
+def preflight(s3):
+    """Fail in seconds, not after an hour of pulling: list, write and delete one tiny object."""
+    try:
+        s3.list_objects_v2(Bucket=C.R2_BUCKET, MaxKeys=1)
+        s3.put_object(Bucket=C.R2_BUCKET, Key='_preflight.txt', Body=b'ok')
+        s3.delete_object(Bucket=C.R2_BUCKET, Key='_preflight.txt')
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f'R2 preflight failed (check the three R2_* GitHub secrets): {e}')
+    print('R2 preflight ok')
+
+
 def keys(s3, prefix):
     out, tok = {}, None
     while True:

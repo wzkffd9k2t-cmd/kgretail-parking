@@ -31,6 +31,7 @@ def main():
     if use_r2:
         import r2
         s3 = r2.client()
+        r2.preflight(s3)
 
     if mode == 'backfill':
         a = tuple(map(int, argv[1].split('-'))); b = tuple(map(int, argv[2].split('-')))
@@ -38,11 +39,12 @@ def main():
         for ym in ms:
             d0 = dt.date.fromisoformat(ym + '-01')
             d1 = (d0.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+            d1 = min(d1, dt.date.today())
             pull.pull_range(d0, d1)
             aggregate.aggregate_month(ym)
-        if s3:
-            r2.up_dir_months(s3, C.RAW, 'raw/', ms)
-            r2.up_dir_months(s3, C.AGG, 'agg/', ms)
+            if s3:                                 # upload each month as it finishes: a late failure keeps earlier months
+                r2.up_dir_months(s3, C.RAW, 'raw/', [ym])
+                r2.up_dir_months(s3, C.AGG, 'agg/', [ym])
         return
 
     if mode == 'refresh':
