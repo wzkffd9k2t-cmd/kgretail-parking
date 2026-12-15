@@ -539,6 +539,16 @@ function setSheet(open) {
   document.body.classList.toggle('fopen', open); $('#fbtn').setAttribute('aria-expanded', String(open));
   if (open) $('#fclose').focus(); else { $('#fbtn').focus({ preventScroll: true }); map?.resize(); }
 }
+// default framing: the five RB station areas, with room for the buttons on top and the zoom control on the right
+function homeView() {
+  const pts = [];
+  for (const f of AREAS?.features || []) (function walk(c) { typeof c[0] === 'number' ? pts.push(c) : c.forEach(walk); })(f.geometry.coordinates);
+  if (!pts.length) for (const b of Object.values(BLOCKS)) if (b.rb && b.lat != null) pts.push([b.lon, b.lat]);
+  if (!pts.length) return;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]],
+    { padding: PHONE.matches ? { top: 110, bottom: 10, left: 10, right: 50 } : { top: Math.round(0.17 * map.getContainer().clientHeight), bottom: 20, left: 30, right: 80 }, duration: 0 });
+}
 function placeOverlays() {                 // move the time sliders and legend under the map on phones, back onto it on desktop
   const phone = PHONE.matches, home = $('#mapfoot');        // under the map on every screen size
   for (const id of ['#timebar', '#legend']) if ($(id).parentElement !== home) home.appendChild($(id));
@@ -690,8 +700,7 @@ function readHash() {
     const fromHash = readHash();
     if (fromHash) { clampRanges(); syncControls(); await run(); if (S.sel != null) openDrawer(S.sel, false); }
     else { press('#presets button', b => b.dataset.p === 'last13'); preset('last13'); }
-    const rb = Object.values(BLOCKS).filter(b => b.rb && b.lat != null);
-    if (rb.length && !fromHash) map.fitBounds([[Math.min(...rb.map(b => b.lon)), Math.min(...rb.map(b => b.lat))], [Math.max(...rb.map(b => b.lon)), Math.max(...rb.map(b => b.lat))]], { padding: 40, duration: 0 });
+    if (S.sel == null && !S.area) homeView();             // open on the RB corridor unless the link points at a block or sub-area
   } catch (e) {
     console.error(e);
     busy('error');
