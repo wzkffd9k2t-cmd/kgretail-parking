@@ -13,6 +13,7 @@ import aggregate
 import build
 import check
 import config as C
+import extra
 import pull
 
 
@@ -59,6 +60,12 @@ def main():
         if s3:
             r2.up_dir_months(s3, C.RAW, 'raw/', ms)
             r2.up_dir_months(s3, C.AGG, 'agg/', ms)
+        try:                                       # WMATA export is unofficial: a failure keeps the last good months
+            mm = extra.refresh_metro()
+            if s3:
+                r2.up_dir_months(s3, C.AGG, 'agg/', mm)
+        except Exception as e:  # noqa: BLE001
+            print('WARNING metro pull failed, keeping stored months:', e, flush=True)
 
     man = build.build()
     check.check(man)                               # raises -> nothing published, last good data stays live

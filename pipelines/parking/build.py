@@ -23,6 +23,7 @@ import duckdb
 import holidays
 
 import config as C
+import extra
 import geo
 
 
@@ -165,6 +166,10 @@ def build(first_day=None, out_dir=None):
     for name, fc in geo_files.items():
         json.dump(fc, open(f'{stage}/{name}', 'w'), separators=(',', ':'))
 
+    # ---------- context layers: WMATA station entries/exits, VDOT counts on metered streets
+    extra.metro_files(first, through, stage)
+    _, n_traffic = extra.traffic_file(geo_files['blocks_lines.geo.json'], stage)
+
     # ---------- manifest (hashed names -> immutable caching; manifest itself is no-cache)
     files = {}
     for p in sorted(glob.glob(os.path.join(stage, '**', '*.*'), recursive=True)):
@@ -179,7 +184,8 @@ def build(first_day=None, out_dir=None):
         "select (select count(*) from hh), (select count(*) from cube), (select count(*) from blocks), (select count(*) from dq), (select count(*) from dq where ok)").fetchone())}
     manifest = {'built': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'data_through': str(through),
                 'first_day': first, 'years': years, 'hourly_months': hmonths, 'rb_areas': C.RB_AREAS, 'files': out, 'counts': counts,
-                'sizes': {k: os.path.getsize(os.path.join(out_dir, v)) for k, v in out.items()}, 'geo_match': geo_match}
+                'sizes': {k: os.path.getsize(os.path.join(out_dir, v)) for k, v in out.items()}, 'geo_match': geo_match,
+                'traffic_segments': n_traffic}
     json.dump(manifest, open(os.path.join(out_dir, 'manifest.json'), 'w'), indent=1)
     print(json.dumps({'data_through': manifest['data_through'], 'counts': counts}, default=str))
     return manifest

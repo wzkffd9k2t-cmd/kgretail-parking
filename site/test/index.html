@@ -85,6 +85,10 @@ tr.clk{cursor:pointer}tr.clk:hover td{background:var(--s2)}
 #view button{background:none;border:0;padding:7px 12px;cursor:pointer;color:var(--mut);font-weight:600;font-size:12px}
 #view button+button{border-left:1px solid var(--rule)}
 #view button[aria-pressed=true]{background:#2C2F35;color:var(--ink)}
+#layers{position:absolute;top:52px;left:10px;z-index:5;display:flex;background:#141619f2;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+#layers button{background:none;border:0;padding:7px 12px;cursor:pointer;color:var(--mut);font-weight:600;font-size:12px}
+#layers button+button{border-left:1px solid var(--rule)}
+#layers button[aria-pressed=true]{background:#1d3550;color:#A9CFFF}
 .testtag{font:600 10px var(--mono);color:var(--bg);background:var(--up);border-radius:4px;padding:2px 6px}
 tr.on td{background:#2a1d0c}
 .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:middle}
@@ -141,6 +145,8 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   #modes{left:8px;right:8px;transform:none;top:8px}
   #modes button{flex:1;min-height:44px;padding:0 2px;font-size:12px}
   #view{top:62px;left:8px}
+  #layers{top:108px;left:8px}
+  #layers button{min-height:40px}
   #view button{min-height:40px}
   .maplibregl-ctrl-top-right{top:54px}
   .maplibregl-ctrl-group button{width:40px;height:40px}
@@ -232,6 +238,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <div id="map">
   <div id="modes"><button data-v="volume">Volume</button><button data-v="net">Net</button><button data-v="gain">Gaining</button><button data-v="loss">Losing</button><button data-v="heat">Heat</button></div>
   <div id="view"><button data-w="dots">Dots</button><button data-w="blocks">Blocks</button></div>
+  <div id="layers"><button data-l="metro" class="lt" title="WMATA station exits per day">Metro</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
   <div id="legend"></div>
   <div id="busy">starting</div>
   <div id="timebar" class="min">
@@ -261,6 +268,9 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
     <div class="seg" id="rankby"><button data-r="t">Rank by turnover</button><button data-r="s">Rank by cars / day</button></div>
     <div class="note" id="topnote"></div>
     <div class="tw"><table id="top"></table></div>
+    <h2 id="metrohd">Metro exits per day, RB stations (monthly, selected days)</h2>
+    <div class="chart" id="metrotrend"></div>
+    <div class="note">WMATA faregate counts, all day, from Jan 2023; holidays not published.</div>
     <h2 id="movhd">Biggest movers</h2>
     <div class="tw"><table id="movers"></table></div>
   </div>

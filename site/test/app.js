@@ -20,12 +20,14 @@ const HOURLY_MAX_DAYS = 400;            // longer windows use the monthly cube (
 const MIN_SESS = 20;                    // a block needs >= 20 sessions across A+B before it gets a % change
 
 let db, conn, M, BLOCKS = {}, GEO, map, popup;
-let AREAS = null, COUNTY = null, LINES = new Map();   // map geometry from Arlington GIS (station areas, county, block segments)
+let AREAS = null, COUNTY = null, LINES = new Map();
+let METRO_PTS = null, TRAFFIC = null, MET = null;     // WMATA stations + daily entries/exits; VDOT counts on metered streets
+const STATION_OF = { Rosslyn: 'Rosslyn', Courthouse: 'Court House', Clarendon: 'Clarendon', 'Virginia Square': 'Virginia Sq-GMU', Ballston: 'Ballston-MU' };   // map geometry from Arlington GIS (station areas, county, block segments)
 const AREA_COLORS = { Rosslyn: '#7CB7FF', Courthouse: '#B58CFF', Clarendon: '#F7931A', 'Virginia Square': '#3DDC97', Ballston: '#F0616D' };
 const loaded = new Set();
 const S = {
   a: null, b: null, cmp: 'ly', dows: new Set([1, 2, 3, 4, 5, 6]), h: [0, 24], metric: 's', mode: 'net', scope: 'rb',
-  inc: false, sel: null, view: 'blocks', area: null, rank: 't'
+  inc: false, sel: null, view: 'blocks', area: null, rank: 't', metro: true, traffic: false
 };
 let LAST = null;                         // last query result for the map + panels
 
@@ -158,6 +160,7 @@ async function run() {
     const chg = B && vb > 0 && n >= MIN_SESS ? va / vb - 1 : null;
     out.push({ id, blk, va, vb, chg, sa: o.a || zero, sb: o.b || zero });
   }
+  MET = await metroWin();
   LAST = { eng, A, B, out, ms: performance.now() - t0 };
   paintMap(); paintSummary(); paintNotes();
   if (S.sel != null) openDrawer(S.sel, false);
@@ -212,6 +215,17 @@ function initMap() {
     map.addLayer({ id: 'area-label', type: 'symbol', source: 'areas', minzoom: 12.5,
       layout: { 'text-field': ['upcase', ['get', 'name']], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-letter-spacing': 0.1 },
       paint: { 'text-color': '#8B8F97', 'text-halo-color': '#0E0F11', 'text-halo-width': 1.5 } });
+    // VDOT average daily traffic on metered streets (optional view, off by default), drawn under the blocks
+    map.addSource('traffic', { type: 'geojson', data: TRAFFIC || empty });
+    map.addLayer({ id: 'traffic-line', type: 'line', source: 'traffic', layout: { visibility: 'none', 'line-cap': 'round' },
+      paint: { 'line-color': '#7CB7FF', 'line-opacity': 0.45,
+               'line-width': ['interpolate', ['linear'], ['zoom'],
+                 12, ['interpolate', ['linear'], ['get', 'adt'], 1000, 1, 10000, 2.5, 30000, 5],
+                 16, ['interpolate', ['linear'], ['get', 'adt'], 1000, 3, 10000, 8, 30000, 16]] } });
+    map.addLayer({ id: 'traffic-lbl', type: 'symbol', source: 'traffic', minzoom: 14, layout: { visibility: 'none',
+        'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['/', ['round', ['/', ['get', 'adt'], 100]], 10]], 'k cars/day'],
+        'text-font': ['Noto Sans Bold'], 'text-size': 11, 'symbol-spacing': 320 },
+      paint: { 'text-color': '#A9CFFF', 'text-halo-color': '#0E0F11', 'text-halo-width': 2 } });
     map.addLayer({ id: 'blines-sel', type: 'line', source: 'blines', filter: ['==', ['get', 'sel'], true],
       layout: { 'line-cap': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 5, 18, 16] } });
     map.addLayer({ id: 'blines', type: 'line', source: 'blines', layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -227,7 +241,27 @@ function initMap() {
                'circle-color': ['get', 'c'], 'circle-opacity': ['get', 'op'],
                'circle-stroke-color': ['case', ['boolean', ['get', 'sel'], false], '#ffffff', '#0E0F11'],
                'circle-stroke-width': ['case', ['boolean', ['get', 'sel'], false], 2.5, 0.8] } });
+    // WMATA stations: circle area = Metro exits per day in the period, ring color = change vs comparison
+    map.addSource('metro', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'metro-circ', type: 'circle', source: 'metro',
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.6], 15, ['get', 'r'], 18, ['*', ['get', 'r'], 1.6]],
+               'circle-color': '#7CB7FF', 'circle-opacity': 0.16, 'circle-stroke-color': ['get', 'c'], 'circle-stroke-width': 2.5 } });
+    map.addLayer({ id: 'metro-val', type: 'symbol', source: 'metro', minzoom: 12.5,
+      layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-anchor': 'top',
+                'text-offset': [0, 2.6], 'text-max-width': 30, 'text-allow-overlap': true },
+      paint: { 'text-color': '#A9CFFF', 'text-halo-color': '#0E0F11', 'text-halo-width': 2 } });
     popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
+    const metroHtml = p => `<b>${esc(p.name)} Metro</b><br>${esc(p.detail)}<br><span style="color:#8B8F97">WMATA faregate counts, all day, ${esc(p.span)}</span>`;
+    const trafficHtml = p => `<b>${esc(p.street)}</b><br><span style="color:#8B8F97">${esc(p.from)} to ${esc(p.to)}</span><br>
+      ${fmt(p.adt)} cars/day average${p.aawdt ? ` · ${fmt(p.aawdt)} weekday` : ''}<br><span style="color:#8B8F97">VDOT ${esc(p.year)} traffic volume, both directions</span>`;
+    for (const [lyr, html] of [['metro-circ', metroHtml], ['traffic-line', trafficHtml]]) {
+      map.on('mousemove', lyr, e => { map.getCanvas().style.cursor = 'pointer'; popup.setLngLat(e.lngLat).setHTML(html(e.features[0].properties)).addTo(map); });
+      map.on('mouseleave', lyr, () => { map.getCanvas().style.cursor = ''; popup.remove(); });
+      map.on('click', lyr, e => {                       // phones: tap shows the same card; a tap on a block opens the block instead
+        if (map.queryRenderedFeatures(e.point, { layers: ['blines', 'dots'] }).length) return;
+        popup.setLngLat(e.lngLat).setHTML(html(e.features[0].properties)).addTo(map);
+      });
+    }
     map.on('mousemove', 'blines', e => {
       map.getCanvas().style.cursor = 'pointer';
       const p = e.features[0].properties;
@@ -269,7 +303,35 @@ function valText(v) {
   return S.metric === 's' ? fmt(v, v >= 100 ? 0 : 1) + '/day' : S.metric === 'r' ? '$' + fmt(v, 0) + '/day' : (v * 100).toFixed(0) + '%';
 }
 
+// Metro exits/entries per day for the period and the comparison, same days of week (WMATA counts are all day: no hour filter)
+async function metroWin() {
+  if (!loaded.has('t:metro')) return null;
+  const w = r => r ? `d between '${r[0]}' and '${r[1]}'` : 'false';
+  const rows = await q(`select station, avg(exits) filter (where ${w(S.a)}) as xa, avg(entries) filter (where ${w(S.a)}) as ea,
+      count(*) filter (where ${w(S.a)})::integer as na, avg(exits) filter (where ${w(S.b)}) as xb, count(*) filter (where ${w(S.b)})::integer as nb,
+      strftime(min(d), '%b %Y') as d0 from metro where isodow(d) in (${dowList()}) group by 1`);
+  const o = {};
+  for (const r of rows) o[r.station] = { ...r, chg: r.na && r.nb && r.xb > 0 ? r.xa / r.xb - 1 : null };
+  return o;
+}
+function paintMetro() {
+  const feats = [];
+  for (const f of METRO_PTS?.features || []) {
+    const st = f.properties.station, m = MET?.[st];
+    const xa = m?.na ? m.xa : null;
+    const c = ['net', 'gain', 'loss'].includes(S.mode) ? divColor(m?.chg) : '#7CB7FF';
+    feats.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, r: xa ? 6 + Math.sqrt(xa) / 5 : 5, c,
+      label: xa ? `${(xa / 1000).toFixed(1)}k exits/day${m.chg != null ? ' ' + pct(m.chg) : ''}` : 'no Metro data',
+      detail: xa ? `${fmt(xa)} exits and ${fmt(m.ea)} entries per day (${m.na} days)${m.chg != null ? `, exits ${pct(m.chg)} vs ${fmt(m.xb)}` : ''}` : 'No WMATA data for this period (station counts start Jan 2023)',
+      span: m?.d0 ? `from ${m.d0}` : 'from Jan 2023' } });
+  }
+  map.getSource('metro').setData({ type: 'FeatureCollection', features: feats });
+  for (const l of ['metro-circ', 'metro-val']) map.setLayoutProperty(l, 'visibility', S.metro ? 'visible' : 'none');
+  for (const l of ['traffic-line', 'traffic-lbl']) map.setLayoutProperty(l, 'visibility', S.traffic ? 'visible' : 'none');
+}
+
 function paintMap() {
+  paintMetro();
   const out = LAST.out, vmax = Math.max(1e-9, ...out.map(o => o.va || 0));
   const dots = [], lines = [], heat = [];
   for (const o of out) {
@@ -310,7 +372,9 @@ function paintMap() {
       <div class="bar" style="background:linear-gradient(90deg,${RAMP.join(',')})"></div>
       <div class="ends"><span>0</span><span>${valText(vmax)}</span></div>`;
   }
-  lg.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:6px"><span style="color:#F7931A">━</span> Arlington County line &nbsp;<span style="color:#8B8F97">┅</span> RB station areas</div>`);
+  lg.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:6px"><span style="color:#F7931A">━</span> Arlington County line &nbsp;<span style="color:#8B8F97">┅</span> RB station areas</div>`
+    + (S.metro ? `<div class="note"><span style="color:#7CB7FF">◯</span> Metro exits per day (WMATA, all day${['net', 'gain', 'loss'].includes(S.mode) ? ', ring = change' : ''})</div>` : '')
+    + (S.traffic ? `<div class="note"><span style="color:#7CB7FF">━</span> Cars per day on metered streets (VDOT ${TRAFFIC?.features?.[0]?.properties?.year || ''}, width = volume)</div>` : ''));
 }
 
 // ---------------------------------------------------------------- right panel
@@ -364,8 +428,8 @@ function paintSummary() {
     for (const k of ['s', 'o', 'r']) { areas[a].sa[k] += o.sa[k]; areas[a].sb[k] += o.sb[k]; } areas[a].sp += o.blk.spaces || 0; }
   const rows = Object.entries(areas).map(([a, x]) => { const va = sumVal(x.sa, A.nd, x.sp), vb = B ? sumVal(x.sb, B.nd, x.sp) : null;
     return { a, va, vb, ch: B && vb ? va / vb - 1 : null }; }).sort((x, y) => (y.va || 0) - (x.va || 0));
-  $('#areas').innerHTML = `<tr><th>Area <span style="font-weight:400">(click to show on map)</span></th><th>Period</th>${B ? '<th>Compare</th><th>Chg</th>' : ''}</tr>` + rows.map(r =>
-    `<tr class="clk${r.a === S.area ? ' on' : ''}" data-a="${esc(r.a)}"><td><span class="sw" style="background:${AREA_COLORS[r.a] || '#555a63'}"></span>${esc(r.a)}</td><td class="n">${valText(r.va).replace('/day', '')}</td>${B ? `<td class="n">${valText(r.vb).replace('/day', '')}</td><td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}</tr>`).join('');
+  $('#areas').innerHTML = `<tr><th>Area <span style="font-weight:400">(click to show on map)</span></th><th>Period</th>${B ? '<th>Compare</th><th>Chg</th>' : ''}${MET ? '<th>Metro exits/day</th>' : ''}</tr>` + rows.map(r =>
+    `<tr class="clk${r.a === S.area ? ' on' : ''}" data-a="${esc(r.a)}"><td><span class="sw" style="background:${AREA_COLORS[r.a] || '#555a63'}"></span>${esc(r.a)}</td><td class="n">${valText(r.va).replace('/day', '')}</td>${B ? `<td class="n">${valText(r.vb).replace('/day', '')}</td><td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}${MET ? metroCell(r.a) : ''}</tr>`).join('');
   paintTop();
   // movers: biggest absolute change in per-day value
   const mv = LAST.out.filter(o => o.chg != null).map(o => ({ ...o, d: o.va - o.vb })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 12);
@@ -377,7 +441,7 @@ function paintSummary() {
   $('#areachip').innerHTML = S.area ? `Showing <b>${esc(S.area)}</b> <button id="areaclear">Show all</button>` : '';
   if (S.area) $('#areaclear').onclick = () => selectArea(S.area);
   paintTrend();
-  paintPrices();
+  paintPrices(); paintMetroTrend();
 }
 
 // click a sub-area row: zoom to its station area (or its blocks) and fade the rest; click again to clear
@@ -426,6 +490,22 @@ async function paintTrend() {
 function paintNotes() {}
 // top blocks for retail: most different cars per space per day (turnover), or most cars per day.
 // Blocks under 3 est. paid spaces are left out: one busy space would top the list.
+function metroCell(area) {
+  const m = MET?.[STATION_OF[area]];
+  if (!m?.na) return '<td class="n">-</td>';
+  return `<td class="n">${fmt(m.xa)}${m.chg != null ? ` <span class="${cls(m.chg)}">${pct(m.chg)}</span>` : ''}</td>`;
+}
+// monthly Metro exits per day by station (selected days of week), next to the parking trend
+async function paintMetroTrend() {
+  if (!loaded.has('t:metro')) { $('#metrohd').hidden = $('#metrotrend').hidden = true; return; }
+  const rows = await q(`select station, strftime(date_trunc('month', d), '%Y-%m-%d') as m, avg(exits) as x from metro
+      where isodow(d) in (${dowList()}) group by all order by 2`);
+  const ms = [...new Set(rows.map(r => r.m))], names = Object.keys(STATION_OF);
+  const x = ms.map(m => D(m).getTime() / 1000);
+  const data = [x, ...names.map(a => ms.map(m => rows.find(r => r.m === m && r.station === STATION_OF[a])?.x ?? null))];
+  chart('#metrotrend', { series: [{}, ...names.map(a => ({ label: a, stroke: AREA_COLORS[a], width: 1.5 }))],
+    axes: [{}, { size: 52, values: (u, v) => v.map(n => fmt(n)) }], legend: { show: false } }, data);
+}
 function paintTop() {
   const { A, B } = LAST, TOPN = 15;
   const rows = LAST.out.filter(o => (!S.area || o.blk.area === S.area) && (o.blk.spaces || 0) >= 3 && o.sa.s >= MIN_SESS).map(o => {
@@ -541,7 +621,8 @@ function syncControls() {
   press('#metric button', b => b.dataset.m === S.metric);
   press('#scope button', b => b.dataset.s === S.scope);
   press('#modes button', b => b.dataset.v === S.mode);
-  press('#view button', b => b.dataset.w === S.view);
+  press('#view button[data-w]', b => b.dataset.w === S.view);
+  press('#layers button', b => !!S[b.dataset.l]);
   $('#incflag').checked = S.inc;
   filterSummary();
 }
@@ -589,7 +670,8 @@ function wire() {
   $$('#metric button').forEach(b => b.onclick = () => { S.metric = b.dataset.m; syncControls(); run(); });
   $$('#scope button').forEach(b => b.onclick = () => { S.scope = b.dataset.s; syncControls(); run(); });
   $$('#modes button').forEach(b => b.onclick = () => { S.mode = b.dataset.v; syncControls(); paintMap(); writeHash(); });
-  $$('#view button').forEach(b => b.onclick = () => { S.view = b.dataset.w; syncControls(); paintMap(); writeHash(); });
+  $$('#view button[data-w]').forEach(b => b.onclick = () => { S.view = b.dataset.w; syncControls(); paintMap(); writeHash(); });
+  $$('#layers button').forEach(b => b.onclick = () => { S[b.dataset.l] = !S[b.dataset.l]; syncControls(); paintMap(); writeHash(); });
   for (const id of ['a0', 'a1']) $('#' + id).onchange = () => {
     S.a = [$('#a0').value, $('#a1').value]; if (S.a[0] > S.a[1]) S.a.reverse();
     S.b = compareRange(S.a); press('#presets button', () => false); clampRanges(); syncControls(); run();
@@ -675,7 +757,7 @@ function wireSliders() {
 function writeHash() {
   const p = new URLSearchParams({ a: S.a.join(','), d: [...S.dows].sort().join(''), h: S.h.join(','), m: S.metric, v: S.mode, s: S.scope });
   if (S.b) p.set('b', S.b.join(',')); if (S.inc) p.set('inc', '1'); if (S.sel != null) p.set('sel', S.sel);
-  p.set('w', S.view); p.set('r', S.rank); if (S.area) p.set('area', S.area); p.set('c', S.cmp);
+  p.set('w', S.view); p.set('r', S.rank); p.set('mt', S.metro ? 1 : 0); p.set('tr', S.traffic ? 1 : 0); if (S.area) p.set('area', S.area); p.set('c', S.cmp);
   history.replaceState(null, '', location.pathname + location.search + '#' + p);
 }
 function readHash() {
@@ -684,6 +766,8 @@ function readHash() {
   if (p.get('d')) S.dows = new Set([...p.get('d')].map(Number));
   if (p.get('h')) S.h = p.get('h').split(',').map(Number);
   S.rank = p.get('r') === 's' ? 's' : 't';
+  if (p.has('mt')) S.metro = p.get('mt') === '1';
+  if (p.has('tr')) S.traffic = p.get('tr') === '1';
   S.metric = p.get('m') || S.metric; S.scope = p.get('s') || S.scope; S.inc = p.get('inc') === '1';
   if (p.get('sel')) S.sel = +p.get('sel');
   if (p.get('w')) S.view = p.get('w');
@@ -704,7 +788,7 @@ function readHash() {
     $$('.y0').forEach(e => e.textContent = M.first_day.slice(0, 4));
     $('#meta').textContent = `data through ${M.data_through} · ${M.counts.blocks} blocks · built ${M.built.slice(0, 10)}`;
     const gj = async k => M.files[k] ? (await fetch(DATA + M.files[k])).json() : null;
-    [AREAS, COUNTY] = await Promise.all([gj('areas.geo.json'), gj('county.geo.json')]);
+    [AREAS, COUNTY, METRO_PTS, TRAFFIC] = await Promise.all([gj('areas.geo.json'), gj('county.geo.json'), gj('metro_stations.geo.json'), gj('traffic.geo.json')]);
     const bl = await gj('blocks_lines.geo.json');
     if (bl) for (const f of bl.features) LINES.set(f.id ?? f.properties.id, f.geometry);
     const mapReady = initMap();
@@ -712,7 +796,7 @@ function readHash() {
     await initDuck();
     busy('loading tables');
     await Promise.all([table('blocks', 'blocks.parquet'), table('dq', 'day_quality.parquet'), table('md', 'month_days.parquet'),
-      table('bm', 'block_month.parquet'), table('rh', 'rate_hist.parquet')]);
+      table('bm', 'block_month.parquet'), table('rh', 'rate_hist.parquet'), M.files['metro.parquet'] ? table('metro', 'metro.parquet') : null]);
     for (const b of await q(`select block_id, block_nbr, street, side, area, rb, lat, lon, spaces, rate, max_hours, restriction,
         strftime(first_d, '%Y-%m-%d') first_d, strftime(last_d, '%Y-%m-%d') last_d from blocks`)) {
       const t = s => (s || '').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
