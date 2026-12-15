@@ -596,16 +596,17 @@ function enforcement(txt) {
 }
 function enforcementNote(f) {
   const F = LAST.F, blocks = Object.values(BLOCKS).filter(f);
-  let outH = 0, outD = 0, known = 0;
+  let outH = 0, outD = 0, known = 0; const offDays = {};
   for (const b of blocks) {
     const e = enforcement(b.restriction); if (!e) continue; known++;
     const allDay = F.h[0] === 0 && F.h[1] === 24;          // all day is the default view: no warning there
     if (!allDay && (F.h[0] < e.h0 || F.h[1] > e.h1)) outH++;
-    if ([...F.dows].some(d => d < e.d0 || d > e.d1)) outD++;
+    const off = [...F.dows].filter(d => d < e.d0 || d > e.d1);
+    if (off.length) { outD++; for (const d of off) offDays[d] = (offDays[d] || 0) + 1; }
   }
   const bits = [];
   if (outH) bits.push(`${outH} of ${known} blocks are not metered for part of the selected hours (most meter 8 AM to 8 PM), so paid activity in those hours is zero by rule, not by demand`);
-  if (outD) bits.push(`${outD} of ${known} blocks are not metered on some selected days (Sundays on most blocks)`);
+  if (outD) bits.push(`${outD} of ${known} blocks are not metered on ${Object.keys(offDays).sort().map(d => DOWN[d]).join(' / ')} (free parking there, not zero demand)`);
   return bits.length ? `<div class="note warn" style="grid-column:1/-1">Enforcement: ${bits.join('; ')}. Paid occupancy counts all selected hours.</div>` : '';
 }
 
