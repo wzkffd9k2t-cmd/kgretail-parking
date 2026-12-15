@@ -661,17 +661,6 @@ function readHash() {
   return true;
 }
 
-// ---------------------------------------------------------------- phone layout
-// On a phone the time sliders sit right under the map instead of floating over it; desktop is unchanged.
-const PHONE = matchMedia('(max-width:760px)');
-function placeTimebar() {
-  const tb = $('#timebar'), mapEl = $('#map');
-  if (PHONE.matches) { if (tb.parentElement === mapEl) mapEl.after(tb); }
-  else if (tb.parentElement !== mapEl) mapEl.appendChild(tb);
-}
-placeTimebar();
-PHONE.addEventListener('change', placeTimebar);
-
 // ---------------------------------------------------------------- boot
 (async function boot() {
   try {
