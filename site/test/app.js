@@ -241,16 +241,23 @@ function initMap() {
                'circle-color': ['get', 'c'], 'circle-opacity': ['get', 'op'],
                'circle-stroke-color': ['case', ['boolean', ['get', 'sel'], false], '#ffffff', '#0E0F11'],
                'circle-stroke-width': ['case', ['boolean', ['get', 'sel'], false], 2.5, 0.8] } });
+    map.addSource('rank', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'rank-dot', type: 'circle', source: 'rank',
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 6, 16, 11], 'circle-color': '#F7931A', 'circle-stroke-color': '#0E0F11', 'circle-stroke-width': 1.5 } });
+    map.addLayer({ id: 'rank-n', type: 'symbol', source: 'rank',
+      layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 8, 16, 12],
+                'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': '#0E0F11' } });
+    map.on('click', 'rank-dot', e => openDrawer(+e.features[0].properties.id, true));
     // WMATA stations: circle area = Metro exits per day in the period, ring color = change vs comparison
     map.addSource('metro', { type: 'geojson', data: empty });
     map.addLayer({ id: 'metro-circ', type: 'circle', source: 'metro',
-      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.32], 14, ['*', ['get', 'r'], 0.75], 16, ['*', ['get', 'r'], 1.7], 18, ['*', ['get', 'r'], 2.4]],
-               'circle-color': '#0E0F11', 'circle-opacity': 0.35, 'circle-stroke-color': ['get', 'c'], 'circle-stroke-width': 2.5 } });
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.45], 14, ['get', 'r'], 16, ['*', ['get', 'r'], 1.6], 18, ['*', ['get', 'r'], 2.2]],
+               'circle-color': '#0E0F11', 'circle-opacity': 0.35, 'circle-stroke-color': '#7CB7FF', 'circle-stroke-width': 2 } });
     // station name + exits inside the ring (the ring is centered on the station)
     map.addLayer({ id: 'metro-val', type: 'symbol', source: 'metro', minzoom: 12,
-      layout: { 'text-field': ['format', ['concat', '\u24c2 ', ['get', 'name']], { 'text-color': '#F2F2F0' }, '\n', {},
-                  ['get', 'label'], { 'font-scale': 0.85, 'text-color': '#A9CFFF' }],
-                'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 9, 15, 12, 18, 14],
+      layout: { 'text-field': ['format', ['get', 'short'], { 'text-color': '#F2F2F0' }, '\n', {},
+                  ['get', 'label'], { 'font-scale': 0.9, 'text-color': '#A9CFFF' }, ['get', 'chgl'], { 'font-scale': 0.9, 'text-color': ['get', 'tc'] }],
+                'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 8, 14, 10, 16, 12, 18, 14],
                 'text-anchor': 'center', 'text-max-width': 12, 'text-allow-overlap': true, 'text-ignore-placement': true },
       paint: { 'text-halo-color': '#0E0F11', 'text-halo-width': 1.5 } });
     popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
@@ -326,9 +333,11 @@ function paintMetro() {
   for (const f of METRO_PTS?.features || []) {
     const st = f.properties.station, m = MET?.[st];
     const xa = m?.na ? m.xa : null;
-    const c = ['net', 'gain', 'loss'].includes(S.mode) ? divColor(m?.chg) : '#7CB7FF';
-    feats.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, r: xa ? 44 + Math.sqrt(xa) / 4 : 44, c,
-      label: xa ? `${(xa / 1000).toFixed(1)}k exits/day${m.chg != null ? '\n' + pct(m.chg) : ''}` : 'no data',
+    const c = '#7CB7FF';
+    feats.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, r: xa ? 22 + Math.sqrt(xa) / 7 : 22, c,
+      short: f.properties.name.replace(/[\u2013-](GMU|MU)$/, ''),
+      label: xa ? `${(xa / 1000).toFixed(1)}k/day` : 'no data',
+      chgl: xa && m.chg != null ? '\n' + pct(m.chg) : '', tc: m?.chg == null ? '#A9CFFF' : m.chg >= 0 ? '#3DDC97' : '#F0616D',
       detail: xa ? `${fmt(xa)} exits and ${fmt(m.ea)} entries per day (${m.na} days)${m.chg != null ? `, exits ${pct(m.chg)} vs ${fmt(m.xb)}` : ''}` : 'No WMATA data for this period (station counts start Jan 2023)',
       span: m?.d0 ? `from ${m.d0}` : 'from Jan 2023' } });
   }
@@ -337,14 +346,26 @@ function paintMetro() {
   for (const l of ['traffic-line', 'traffic-lbl']) map.setLayoutProperty(l, 'visibility', S.traffic ? 'visible' : 'none');
 }
 
+// Turnover map mode: paid cars per estimated paid space per day (selected days and hours), blocks with 3+ spaces.
+// 1 = one car all day; a space that turns every hour scores ~6-8. Top 15 get numbered badges.
+const TURN_MAX = 7;
+function turnOf(o) {
+  const sp = o.blk.spaces || 0;
+  return sp >= 3 && o.sa.s >= MIN_SESS && LAST?.A?.nd ? o.sa.s / LAST.A.nd / sp : null;
+}
 function paintMap() {
   paintMetro();
   const out = LAST.out, vmax = Math.max(1e-9, ...out.map(o => o.va || 0));
-  const dots = [], lines = [], heat = [];
+  const dots = [], lines = [], heat = [], turn = S.mode === 'turn';
+  const ranked = turn ? out.filter(o => turnOf(o) != null && (!S.area || o.blk.area === S.area)).sort((x, y) => turnOf(y) - turnOf(x)).slice(0, 15) : [];
+  const rankOf = new Map(ranked.map((o, i) => [o.id, i + 1]));
   for (const o of out) {
-    const t = Math.sqrt((o.va || 0) / vmax);
+    const tv = turn ? turnOf(o) : null;
+    const t = turn ? Math.min(1, (tv || 0) / TURN_MAX) : Math.sqrt((o.va || 0) / vmax);
     let c = rampColor(t), op = 0.9;
-    if (S.mode === 'net') {                                   // net: gains and losses together, no fading
+    if (turn) {
+      op = tv == null ? 0.12 : 0.95;
+    } else if (S.mode === 'net') {                                   // net: gains and losses together, no fading
       c = divColor(o.chg);
       op = o.chg == null ? 0.35 : 0.95;
     } else if (S.mode === 'gain' || S.mode === 'loss') {
@@ -354,13 +375,16 @@ function paintMap() {
     }
     if (S.area && o.blk.area !== S.area) op *= 0.15;          // a sub-area is selected: fade everything else
     const props = { id: o.id, name: o.blk.name, area: o.blk.area, r: 3 + 17 * t, lw: 2 + 7 * t, c, op, w: t, sel: o.id === S.sel,
-      va: valText(o.va), vb: S.b ? valText(o.vb) : '', chgt: pct(o.chg), cc: cls(o.chg) };
+      va: turn ? (tv == null ? 'under 3 paid spaces' : tv.toFixed(1) + ' cars per space per day' + (rankOf.has(o.id) ? ` (#${rankOf.get(o.id)})` : '')) : valText(o.va),
+      vb: turn ? '' : S.b ? valText(o.vb) : '', chgt: pct(o.chg), cc: cls(o.chg) };
     const pt = { type: 'Point', coordinates: [o.blk.lon, o.blk.lat] };
     heat.push({ type: 'Feature', geometry: pt, properties: props });
     const g = LINES.get(o.id);
     if (S.view === 'blocks' && g) lines.push({ type: 'Feature', geometry: g, properties: props });
     else dots.push({ type: 'Feature', geometry: pt, properties: props });
   }
+  map.getSource('rank').setData({ type: 'FeatureCollection', features: ranked.map((o, i) => ({ type: 'Feature',
+    geometry: { type: 'Point', coordinates: [o.blk.lon, o.blk.lat] }, properties: { n: String(i + 1), id: o.id } })) });
   map.getSource('blines').setData({ type: 'FeatureCollection', features: S.mode === 'heat' ? [] : lines });
   map.getSource('blocks').setData({ type: 'FeatureCollection', features: S.mode === 'heat' ? heat : dots });
   map.setFilter('area-hi', ['==', ['get', 'name'], S.area || '']);
@@ -368,7 +392,12 @@ function paintMap() {
   map.setLayoutProperty('heat', 'visibility', S.mode === 'heat' ? 'visible' : 'none');
   map.setLayoutProperty('dots', 'visibility', S.mode === 'heat' ? 'none' : 'visible');
   const lg = $('#legend');
-  if (S.mode === 'gain' || S.mode === 'loss' || S.mode === 'net') {
+  if (turn) {
+    lg.innerHTML = `<div>Turnover: paid cars per space per day${S.h[0] === 0 && S.h[1] === 24 ? '' : ', ' + $('#hval').textContent}</div>
+      <div class="bar" style="background:linear-gradient(90deg,${RAMP.join(',')})"></div>
+      <div class="ends"><span>0</span><span>1 = all-day parker</span><span>${TURN_MAX}+</span></div>
+      <div class="note"><span style="color:#F7931A">●</span> 1-15 = highest turnover (blocks with 3+ paid spaces). Faded = under 3 spaces.</div>`;
+  } else if (S.mode === 'gain' || S.mode === 'loss' || S.mode === 'net') {
     const up = LAST.out.filter(o => o.chg > 0).length, dn = LAST.out.filter(o => o.chg < 0).length;
     lg.innerHTML = `<div>Change vs comparison, ${METRIC_NAME[S.metric]}</div>
       <div class="bar" style="background:linear-gradient(90deg,#F0616D,#7a3a45,#555a63,#2d6b55,#3DDC97)"></div>
@@ -380,7 +409,7 @@ function paintMap() {
       <div class="ends"><span>0</span><span>${valText(vmax)}</span></div>`;
   }
   lg.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:6px"><span style="color:#F7931A">━</span> Arlington County line &nbsp;<span style="color:#8B8F97">┅</span> RB station areas</div>`
-    + (S.metro ? `<div class="note"><span style="color:#7CB7FF">◯</span> Metro exits per day (WMATA, all day${['net', 'gain', 'loss'].includes(S.mode) ? ', ring = change' : ''})</div>` : '')
+    + (S.metro ? `<div class="note"><span style="color:#7CB7FF">◯</span> Metro exits per day (WMATA, all day), change vs comparison</div>` : '')
     + (S.traffic ? `<div class="note"><span style="color:#7CB7FF">━</span> Cars per day on metered streets (VDOT ${TRAFFIC?.features?.[0]?.properties?.year || ''}, width = volume)</div>` : ''));
 }
 

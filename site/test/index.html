@@ -144,6 +144,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   #left{min-height:0;max-height:none}
   #modes{left:8px;right:8px;transform:none;top:8px}
   #modes button{flex:1;min-height:44px;padding:0 2px;font-size:12px}
+  @media (max-width:400px){#modes button{font-size:11px}}
   #view{top:62px;left:8px}
   #layers{top:108px;left:8px}
   #layers button{min-height:40px}
@@ -236,7 +237,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 </aside>
 
 <div id="map">
-  <div id="modes"><button data-v="volume">Volume</button><button data-v="net">Net</button><button data-v="gain">Gaining</button><button data-v="loss">Losing</button><button data-v="heat">Heat</button></div>
+  <div id="modes"><button data-v="volume">Volume</button><button data-v="net">Net</button><button data-v="gain">Gaining</button><button data-v="loss">Losing</button><button data-v="heat">Heat</button><button data-v="turn" title="Paid cars per space per day: who turns most">Turnover</button></div>
   <div id="view"><button data-w="dots">Dots</button><button data-w="blocks">Blocks</button></div>
   <div id="layers"><button data-l="metro" class="lt" title="WMATA station exits per day">Metro</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
   <div id="legend"></div>
