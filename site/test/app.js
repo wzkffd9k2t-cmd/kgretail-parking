@@ -11,6 +11,8 @@ const LOCAL = new URLSearchParams(location.search).has('local');   // test harne
 const DATA = location.origin + '/rb-parking/data/';            // live and test pages share one data folder
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
+// one build serves both pages: the TEST tag and title suffix show only under /rb-parking/test/
+if (location.pathname.includes('/rb-parking/test')) document.title += ' (test)'; else document.querySelector('.testtag')?.remove();
 const METRIC_NAME = { s: 'sessions per clean day', o: 'paid occupancy', r: 'revenue per clean day', p: 'effective price paid ($/hr)',
   t: 'turnover: paid parkers per space per day', d: 'average paid stay (minutes)' };
 const DOWN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
