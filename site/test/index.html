@@ -46,6 +46,23 @@ input[type=date],select{background:var(--s2);border:1px solid var(--rule);border
 .hrs{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;margin-top:6px}
 .note{font-size:11px;line-height:15px;color:var(--mut);margin-top:6px}
 .note b{color:var(--ink);font-weight:500}
+.note.warn{color:#E8B04B;margin-top:6px}
+.pill{display:inline-block;font:600 9px/14px var(--mono);letter-spacing:.04em;text-transform:none;color:var(--mut);border:1px solid var(--rule);border-radius:9px;padding:0 6px;margin-left:4px;vertical-align:1px}
+.hsum{flex:1;min-width:0;font:500 11px var(--mono);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-left:10px}
+.hbtns{display:flex;gap:6px;margin-left:12px}.hbtns button{background:var(--s2);border:1px solid var(--rule);border-radius:6px;padding:4px 9px;color:var(--ink);font-size:12px;cursor:pointer}
+.hbtns button:hover{border-color:var(--acc)}
+#toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);opacity:0;transition:.2s;background:var(--s2);border:1px solid var(--acc);color:var(--ink);padding:8px 14px;border-radius:8px;z-index:200;pointer-events:none}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+dialog#meth{background:var(--s1);color:var(--ink);border:1px solid var(--rule);border-radius:10px;max-width:680px;width:calc(100% - 32px);padding:0}
+dialog#meth::backdrop{background:#000a}.mhd{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--rule)}
+.mhd button{background:var(--acc);border:0;border-radius:6px;padding:6px 12px;font-weight:700;color:var(--bg);cursor:pointer;min-height:36px}
+.mbody{padding:4px 16px 16px;max-height:70vh;overflow:auto;font-size:13px;line-height:19px}.mbody p{margin:10px 0}
+#playbadge{position:absolute;left:50%;top:60px;transform:translateX(-50%);z-index:6;background:#141619f2;border:1px solid var(--acc);border-radius:6px;padding:4px 10px;font:600 13px var(--mono);color:var(--acc)}
+body.pending #right,body.pending #mapfoot #legend{opacity:.5;transition:opacity .15s}
+#usep{margin-bottom:2px}
+#speed button{padding:2px 8px}
+details.dq{margin-top:8px;font-size:12px}details.dq summary{cursor:pointer;color:var(--mut);font-size:11px;letter-spacing:.04em}
+details.dq td:first-child{white-space:normal}
 #map{position:relative}
 #modes{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:5;display:flex;background:#141619f2;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
 #modes button{background:none;border:0;padding:8px 14px;cursor:pointer;color:var(--mut);font-weight:600}
@@ -139,6 +156,9 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   #map{order:0;height:clamp(320px,52dvh,440px);flex:none}
   #busy{display:none}
   #hbusy{display:none}
+  .hsum{display:none}
+  .hbtns{margin-left:0;flex-basis:100%}
+  .hbtns button{min-height:36px}
   #left,#right,#map,#mapfoot{grid-row:auto;grid-column:auto}
   #map{min-height:0}
   #left{min-height:0;max-height:none}
@@ -191,12 +211,16 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <div class="app">
 <header>
   <div class="ttl"><a class="k" href="https://kgretail.com/" style="text-decoration:none">kgretail.com</a><h1>RB Corridor Parking Explorer</h1><span class="testtag">TEST</span></div>
+  <span id="hsum" class="hsum"></span>
   <span class="meta" id="meta">loading</span><span id="hbusy"></span>
+  <span class="hbtns"><button id="copylink" title="Copy a link to this exact view">Copy link</button><button id="csv" title="Download the blocks in this view as CSV">CSV</button><button id="methbtn" title="Definitions and data notes">Methodology</button></span>
 </header>
 <div id="fbar"><button id="fbtn" aria-expanded="false" aria-controls="left">Filters</button><div id="fsum"><span id="fsumt"></span><span id="fbusy"></span></div></div>
 
 <aside id="left" aria-label="Filters">
   <div class="lhd"><b>Filters</b><button id="fclose">Done</button></div>
+  <h2>Retail use preset</h2>
+  <select id="usep"><option value="">Pick a use (sets days, hours, metric)</option><option value="coffee">Coffee: Mon-Fri 8-10 AM, turnover</option><option value="breakfast">Breakfast / brunch: Mon-Sat 8 AM-2 PM, sessions</option><option value="fastcas">Fast casual: Mon-Fri 11 AM-2 PM, turnover</option><option value="fullsvc">Full-service restaurant: Thu-Sat 5-8 PM, sessions</option><option value="fitness">Fitness: Mon-Fri 4-8 PM, paid occupancy</option><option value="services">Personal services: Mon-Sat 10 AM-6 PM, turnover</option><option value="shopping">Shopping / specialty: Fri-Sat 11 AM-6 PM, sessions</option></select>
   <h2>Period</h2>
   <div class="seg" id="presets">
     <button data-p="last13">Latest 13 weeks</button>
@@ -242,11 +266,13 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   <div id="layers"><button data-l="metro" class="lt" title="WMATA station exits per day">Metro</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
   <div id="legend"></div>
   <div id="busy">starting</div>
+  <div id="playbadge" hidden></div>
   <div id="timebar" class="min">
     <button id="tbtog" aria-expanded="false" aria-controls="tbrows">Time playback <span>▸</span></button>
     <div id="tbrows" hidden>
     <div class="tb"><button id="mplay" title="Play month by month">▶</button><span class="tl">Month</span>
       <div class="tr"><input type="range" id="mslider" min="0" max="1" step="1"><div id="mlabels"></div></div><span id="mval" class="tv"></span></div>
+    <div class="seg" id="speed" style="margin:2px 0 0"><span class="tl" style="margin-right:6px">Speed</span><button data-s="0.5">0.5x</button><button data-s="1">1x</button><button data-s="2">2x</button></div>
     <div class="tb"><button id="hplay" title="Play hour by hour">▶</button><span class="tl">Hour</span>
       <div class="tr"><input type="range" id="hslider" min="-1" max="23" step="1"><div class="hl"><span>All</span><span>6a</span><span>12p</span><span>6p</span><span>11p</span></div></div><span id="hval" class="tv"></span></div>
     </div>
@@ -258,18 +284,19 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   <div id="summary">
     <h2>Selection</h2>
     <div class="kpis" id="kpis"></div>
-    <h2>Monthly trend (scope, all days and hours)</h2>
+    <details class="dq"><summary>Data coverage: which days count</summary><div id="coverage"></div></details>
+    <h2>Monthly trend <span class="pill">all days &amp; hours</span> <span class="pill">area follows selection</span></h2>
     <div class="chart" id="trend"></div>
     <h2>By sub-area</h2>
     <div class="note" id="areachip"></div>
     <div class="tw"><table id="areas"></table></div>
-    <h2>Effective price paid ($/hr), RB station areas</h2>
+    <h2>Effective price paid ($/hr) <span class="pill">RB station areas</span> <span class="pill">all days &amp; hours</span></h2>
     <div class="chart" id="prices"></div>
-    <h2>Most potential customers: top blocks</h2>
+    <h2>Highest turnover blocks <span class="pill">selected days &amp; hours</span></h2>
     <div class="seg" id="rankby"><button data-r="t">Rank by turnover</button><button data-r="s">Rank by cars / day</button></div>
     <div class="note" id="topnote"></div>
     <div class="tw"><table id="top"></table></div>
-    <h2 id="metrohd">Metro exits per day, RB stations (monthly, selected days)</h2>
+    <h2 id="metrohd">Metro exits per day <span class="pill">RB stations</span> <span class="pill">ignores hour filter</span></h2>
     <div class="chart" id="metrotrend"></div>
     <div class="note">WMATA faregate counts, all day, from Jan 2023; holidays not published.</div>
     <h2 id="movhd">Biggest movers</h2>
@@ -279,14 +306,14 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
     <div class="hd"><h3 id="dname"></h3><button class="x" id="dclose" aria-label="Close">Back</button></div>
     <div class="facts" id="dfacts"></div>
     <div class="kpis" id="dkpis" style="margin-top:8px"></div>
-    <h2>Monthly sessions per day, <span class="y0">2017</span> to present</h2>
+    <h2>Monthly sessions per day, <span class="y0">2017</span> to present <span class="pill">all days &amp; hours</span></h2>
     <div class="chart" id="dtrend"></div>
     <h2>Effective price paid ($/hr), monthly</h2>
     <div class="chart" id="dprice"></div>
     <div class="note" id="dratenote"></div>
-    <h2>Hourly profile, selected days (all hours)</h2>
+    <h2>Hourly profile <span class="pill">all hours</span></h2>
     <div class="chart" id="dhour"></div>
-    <h2>Day of week, all days (selected hours)</h2>
+    <h2>Day of week <span class="pill">all 7 days</span></h2>
     <div class="chart" id="ddow"></div>
   </div>
 </aside>
@@ -294,5 +321,21 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"></script>
 <script type="module" src="app.js"></script>
+<div id="toast"></div>
+<dialog id="meth"><div class="mhd"><b>Methodology and data notes</b><button id="methclose">Close</button></div>
+<div class="mbody">
+<p><b>Source.</b> Arlington County ParkingMeter/ParkingTransactions (datahub-v2.arlingtonva.us): one row per paid session (meters, pay stations, ParkMobile). These are paid sessions, not unique vehicles, visitors or customers; a driver who extends in the app can appear as two sessions, and placard, free-hour and unpaid parking are not in the feed.</p>
+<p><b>Per clean day.</b> Every value is divided by the number of clean days of the selected weekdays in the window. Days are dropped when ParkMobile rows fall under 40% of the same weekday's median while meters look normal (county feed gap), or when the day is under 40% of the same weekday in the 4 weeks before and after (holidays, storms). See "Data coverage" in the right panel for the counts.</p>
+<p><b>Sessions / day.</b> Paid sessions that start in the selected hours.</p>
+<p><b>Paid occupancy.</b> Paid minutes in the selected hours / (estimated paid spaces x 60 x selected hours x clean days). Spaces come from the county's zoneSpaceCnt. Hours outside a block's posted enforcement (most RB blocks: Mon-Sat 8 AM-8 PM) still count in the denominator, so a window past 8 PM lowers occupancy by rule.</p>
+<p><b>Turnover.</b> Paid sessions per estimated paid space per clean day. 1.00 = one car all day; an hourly turn is about 6-8 over a 12-hour meter day. Area and corridor values weight by spaces: total sessions / total spaces of blocks metering during the window. Ranked lists need 3+ spaces.</p>
+<p><b>Average paid stay.</b> Paid minutes / sessions (sessions capped at 12 h).</p>
+<p><b>Effective price paid ($/hr).</b> Dollars paid / paid hours. It reflects demand pricing and free or discounted time; the posted rate field in the feed stays at the base rate.</p>
+<p><b>Change.</b> % change on per-day values, unrounded. Shown only when a block has 20+ sessions across both windows and 10+ in the comparison window; otherwise "New activity" or "Low data". Absolute change per day is shown beside it.</p>
+<p><b>Comparison windows.</b> "Same weeks last year" shifts 364 days (same weekdays). "Same dates in 2019" keeps calendar dates.</p>
+<p><b>Metro.</b> WMATA Ridership Data Portal, daily faregate entries and exits by station (tap plus estimated non-tap), from Jan 2023, about a 7-day lag, holidays not published. All day: the hour filter does not apply.</p>
+<p><b>Traffic.</b> VDOT bidirectional traffic volume (2025 release): annual average daily traffic per road segment, shown only where a segment runs along metered blocks. One annual number; it does not follow the date filters.</p>
+<p><b>Data lag.</b> The county loads ParkMobile weekly and meter rows about a week later; the site stops at the last day every major source has loaded.</p>
+</div></dialog>
 </body>
 </html>

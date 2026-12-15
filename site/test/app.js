@@ -17,7 +17,8 @@ const METRIC_NAME = { s: 'sessions per clean day', o: 'paid occupancy', r: 'reve
   t: 'turnover: paid parkers per space per day', d: 'average paid stay (minutes)' };
 const DOWN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const HOURLY_MAX_DAYS = 400;            // longer windows use the monthly cube (ranges snap to whole months)
-const MIN_SESS = 20;                    // a block needs >= 20 sessions across A+B before it gets a % change
+const MIN_SESS = 20;
+const MIN_BASE = 10;                    // ... and >= 10 sessions in the comparison window itself                    // a block needs >= 20 sessions across A+B before it gets a % change
 
 let db, conn, M, BLOCKS = {}, GEO, map, popup;
 let AREAS = null, COUNTY = null, LINES = new Map();
@@ -88,13 +89,17 @@ async function table(tbl, name) {               // materialize a Parquet file in
 function engineFor(...rs) {
   return rs.filter(Boolean).some(r => days(r[0], r[1]) > HOURLY_MAX_DAYS) ? 'monthly' : 'hourly';
 }
-function hourCond(col) {
-  const [h0, h1] = S.h;
+// A query never reads the live filter state mid-flight: every run takes a snapshot (F) and every result is
+// tagged with a version; a newer run makes older results stale and they are thrown away (no mixed-filter comparisons).
+const snap = () => ({ dows: new Set(S.dows), h: [...S.h], inc: S.inc, a: S.a && [...S.a], b: S.b && [...S.b] });
+let RUNV = 0, DRAWV = 0;
+function hourCond(col, h = S.h) {
+  const [h0, h1] = h;
   if (h0 === 0 && h1 === 24) return 'true';
   return h0 < h1 ? `${col} >= ${h0} and ${col} < ${h1}` : `(${col} >= ${h0} or ${col} < ${h1})`;
 }
-const hoursIn = () => S.h[0] < S.h[1] ? S.h[1] - S.h[0] : 24 - S.h[0] + S.h[1];
-const dowList = () => [...S.dows].join(',') || '0';
+const hoursIn = (h = S.h) => h[0] < h[1] ? h[1] - h[0] : 24 - h[0] + h[1];
+const dowList = (d = S.dows) => [...d].join(',') || '0';
 
 async function ensureHourly(r) {                    // load the monthly hourly files a window touches
   const ms = []; let y = +r[0].slice(0, 4), m = +r[0].slice(5, 7);
@@ -108,15 +113,15 @@ async function ensureHourly(r) {                    // load the monthly hourly f
 }
 
 // One window -> per-block sums and the number of clean days in it
-async function windowAgg(r, eng, extraGroup = '') {
-  const dl = dowList(), g = extraGroup ? `, ${extraGroup}` : '';
+async function windowAgg(r, eng, extraGroup = '', F = snap()) {
+  const dl = dowList(F.dows), g = extraGroup ? `, ${extraGroup}` : '';
   if (eng === 'hourly') {
     const src = await ensureHourly(r);
-    const dayCond = `q.d between date '${r[0]}' and date '${r[1]}' and q.dow in (${dl})` + (S.inc ? '' : ' and q.ok');
+    const dayCond = `q.d between date '${r[0]}' and date '${r[1]}' and q.dow in (${dl})` + (F.inc ? '' : ' and q.ok');
     const nd = (await q(`select count(*)::int n from dq q where ${dayCond}`))[0].n;
     if (!src) return { rows: [], nd, nByDow: {} };
     const rows = await q(`select h.block_id${g}, sum(h.sessions)::double s, sum(h.occ_min)::double o, sum(h.rev_c)::double r
-      from ${src} h join dq q on q.d = h.d where ${dayCond} and ${hourCond('h.hr')} group by all`);
+      from ${src} h join dq q on q.d = h.d where ${dayCond} and ${hourCond('h.hr', F.h)} group by all`);
     const nByDow = Object.fromEntries((await q(`select q.dow, count(*)::int n from dq q where ${dayCond} group by 1`)).map(x => [x.dow, x.n]));
     return { rows, nd, nByDow };
   }
@@ -124,7 +129,7 @@ async function windowAgg(r, eng, extraGroup = '') {
   const m0 = monthStart(r[0]), m1 = monthStart(r[1]);
   const nd = (await q(`select coalesce(sum(ok_days),0)::int n from md where ym between date '${m0}' and date '${m1}' and dow in (${dl})`))[0].n;
   const rows = await q(`select block_id${g.replace('h.', '')}, sum(sessions)::double s, sum(occ_min)::double o, sum(rev_c)::double r
-    from cube where ym between date '${m0}' and date '${m1}' and dow in (${dl}) and ${hourCond('hr')} group by all`);
+    from cube where ym between date '${m0}' and date '${m1}' and dow in (${dl}) and ${hourCond('hr', F.h)} group by all`);
   const nByDow = Object.fromEntries((await q(`select dow, sum(ok_days)::int n from md where ym between date '${m0}' and date '${m1}' and dow in (${dl}) group by 1`)).map(x => [x.dow, x.n]));
   return { rows, nd, nByDow };
 }
@@ -142,11 +147,11 @@ function metricVal(sum, nd, blk) {
 
 async function run() {
   if (!S.a) return;
-  const t0 = performance.now();
-  busy('querying');
-  const eng = engineFor(S.a, S.b);
-  const A = await windowAgg(S.a, eng);
-  const B = S.b ? await windowAgg(S.b, eng) : null;
+  const ver = ++RUNV, F = snap(), t0 = performance.now();
+  busy('updating'); document.body.classList.add('pending');
+  const eng = engineFor(F.a, F.b);
+  const A = await windowAgg(F.a, eng, '', F); if (ver !== RUNV) return;
+  const B = F.b ? await windowAgg(F.b, eng, '', F) : null; if (ver !== RUNV) return;
   const res = new Map();
   for (const x of A.rows) res.set(x.block_id, { a: x, b: null });
   if (B) for (const x of B.rows) { const o = res.get(x.block_id) || { a: null, b: null }; o.b = x; res.set(x.block_id, o); }
@@ -156,15 +161,20 @@ async function run() {
     const blk = BLOCKS[id]; if (!blk || blk.lat == null) continue;
     if (S.scope === 'rb' && !blk.rb) continue;
     const va = metricVal(o.a || zero, A.nd, blk), vb = B ? metricVal(o.b || zero, B.nd, blk) : null;
-    const n = (o.a?.s || 0) + (o.b?.s || 0);
-    const chg = B && vb > 0 && n >= MIN_SESS ? va / vb - 1 : null;
-    out.push({ id, blk, va, vb, chg, sa: o.a || zero, sb: o.b || zero });
+    // % change only on a defensible base: 20+ sessions across both windows AND 10+ in the comparison window.
+    // A block with almost nothing before is "new activity", not +115,000%.
+    const sa = o.a || zero, sb = o.b || zero;
+    const st = !B ? null : sa.s + sb.s < MIN_SESS ? 'low' : sb.s < MIN_BASE ? 'new' : 'ok';
+    const chg = st === 'ok' && vb > 0 ? va / vb - 1 : null;
+    out.push({ id, blk, va, vb, chg, st, sa, sb });
   }
-  MET = await metroWin();
-  LAST = { eng, A, B, out, ms: performance.now() - t0 };
-  paintMap(); paintSummary(); paintNotes();
+  const met = await metroWin(F); if (ver !== RUNV) return;
+  MET = met;
+  LAST = { eng, A, B, out, F, ms: performance.now() - t0 };
+  paintMap(); paintSummary(); paintNotes(); paintCoverage(F);
   if (S.sel != null) openDrawer(S.sel, false);
-  busy(`${eng === 'hourly' ? 'exact days' : 'monthly cube'} · ${Math.round(LAST.ms)} ms`);
+  document.body.classList.remove('pending');
+  busy(''); $('#hbusy').title = `${eng === 'hourly' ? 'exact days' : 'monthly cube'} · ${Math.round(LAST.ms)} ms`;
   writeHash();
 }
 
@@ -227,7 +237,7 @@ function initMap() {
         'text-font': ['Noto Sans Bold'], 'text-size': 11, 'symbol-spacing': 320 },
       paint: { 'text-color': '#A9CFFF', 'text-halo-color': '#0E0F11', 'text-halo-width': 2 } });
     map.addLayer({ id: 'blines-sel', type: 'line', source: 'blines', filter: ['==', ['get', 'sel'], true],
-      layout: { 'line-cap': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 5, 18, 16] } });
+      layout: { 'line-cap': 'round' }, paint: { 'line-color': '#F7931A', 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 7, 18, 22], 'line-blur': 1 } });
     map.addLayer({ id: 'blines', type: 'line', source: 'blines', layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': ['get', 'c'], 'line-opacity': ['get', 'op'],
                'line-width': ['interpolate', ['linear'], ['zoom'], 13, ['*', ['get', 'lw'], 0.5], 16, ['get', 'lw'], 18, ['*', ['get', 'lw'], 1.8]] } });
@@ -310,21 +320,33 @@ function initMap() {
   }));
 }
 
+// change text: % on a defensible base, otherwise say why there is none
+function chgText(o) {
+  if (!o || o.st == null) return '-';
+  if (o.st === 'new') return 'New activity';
+  if (o.st === 'low') return 'Low data';
+  return pct(o.chg);
+}
+function deltaText(o) {
+  if (!o || o.va == null || o.vb == null) return '';
+  const d = o.va - o.vb;
+  return (d > 0 ? '+' : d < 0 ? '-' : '') + valText(Math.abs(d)).replace('/day', '').replace(' per space', '') + (S.metric === 's' || S.metric === 'r' ? '/day' : '');
+}
 function valText(v) {
   if (v == null) return '-';
   if (S.metric === 'p') return '$' + v.toFixed(2) + '/hr';
-  if (S.metric === 't') return v.toFixed(1) + ' per space';
+  if (S.metric === 't') return v.toFixed(2) + ' per space';
   if (S.metric === 'd') return Math.round(v) + ' min';
   return S.metric === 's' ? fmt(v, v >= 100 ? 0 : 1) + '/day' : S.metric === 'r' ? '$' + fmt(v, 0) + '/day' : (v * 100).toFixed(0) + '%';
 }
 
 // Metro exits/entries per day for the period and the comparison, same days of week (WMATA counts are all day: no hour filter)
-async function metroWin() {
+async function metroWin(F = snap()) {
   if (!loaded.has('t:metro')) return null;
   const w = r => r ? `d between '${r[0]}' and '${r[1]}'` : 'false';
-  const rows = await q(`select station, avg(exits) filter (where ${w(S.a)}) as xa, avg(entries) filter (where ${w(S.a)}) as ea,
-      count(*) filter (where ${w(S.a)})::integer as na, avg(exits) filter (where ${w(S.b)}) as xb, count(*) filter (where ${w(S.b)})::integer as nb,
-      strftime(min(d), '%b %Y') as d0 from metro where isodow(d) in (${dowList()}) group by 1`);
+  const rows = await q(`select station, avg(exits) filter (where ${w(F.a)}) as xa, avg(entries) filter (where ${w(F.a)}) as ea,
+      count(*) filter (where ${w(F.a)})::integer as na, avg(exits) filter (where ${w(F.b)}) as xb, count(*) filter (where ${w(F.b)})::integer as nb,
+      strftime(min(d), '%b %Y') as d0 from metro where isodow(d) in (${dowList(F.dows)}) group by 1`);
   const o = {};
   for (const r of rows) o[r.station] = { ...r, chg: r.na && r.nb && r.xb > 0 ? r.xa / r.xb - 1 : null };
   return o;
@@ -357,12 +379,15 @@ function turnOf(o) {
 function paintMap() {
   paintMetro();
   const out = LAST.out, vmax = Math.max(1e-9, ...out.map(o => o.va || 0));
+  // while playing, the color scale only grows (max of the frames so far) so a frame's colors compare to the last one
+  if (playing) playing.vmax = Math.max(playing.vmax || 0, vmax);
+  const vmaxP = playing ? playing.vmax : vmax;
   const dots = [], lines = [], heat = [], turn = S.mode === 'turn';
   const ranked = turn ? out.filter(o => turnOf(o) != null && (!S.area || o.blk.area === S.area)).sort((x, y) => turnOf(y) - turnOf(x)).slice(0, 15) : [];
   const rankOf = new Map(ranked.map((o, i) => [o.id, i + 1]));
   for (const o of out) {
     const tv = turn ? turnOf(o) : null;
-    const t = turn ? Math.min(1, (tv || 0) / TURN_MAX) : Math.sqrt((o.va || 0) / vmax);
+    const t = turn ? Math.min(1, (tv || 0) / TURN_MAX) : Math.sqrt((o.va || 0) / vmaxP);
     let c = rampColor(t), op = 0.9;
     if (turn) {
       op = tv == null ? 0.12 : 0.95;
@@ -376,8 +401,8 @@ function paintMap() {
     }
     if (S.area && o.blk.area !== S.area) op *= 0.15;          // a sub-area is selected: fade everything else
     const props = { id: o.id, name: o.blk.name, area: o.blk.area, r: 3 + 17 * t, lw: 2 + 7 * t, c, op, w: t, sel: o.id === S.sel,
-      va: turn ? (tv == null ? 'under 3 paid spaces' : tv.toFixed(1) + ' cars per space per day' + (rankOf.has(o.id) ? ` (#${rankOf.get(o.id)})` : '')) : valText(o.va),
-      vb: turn ? '' : S.b ? valText(o.vb) : '', chgt: pct(o.chg), cc: cls(o.chg) };
+      va: turn ? (tv == null ? 'under 3 paid spaces' : tv.toFixed(2) + ' cars per space per day' + (rankOf.has(o.id) ? ` (#${rankOf.get(o.id)})` : '')) : valText(o.va),
+      vb: turn ? '' : S.b ? valText(o.vb) : '', chgt: chgText(o) + (o.chg != null && deltaText(o) ? ` (${deltaText(o)})` : ''), cc: cls(o.chg) };
     const pt = { type: 'Point', coordinates: [o.blk.lon, o.blk.lat] };
     heat.push({ type: 'Feature', geometry: pt, properties: props });
     const g = LINES.get(o.id);
@@ -407,7 +432,7 @@ function paintMap() {
   } else {
     lg.innerHTML = `<div>${S.mode === 'heat' ? 'Heat' : S.view === 'blocks' ? 'Block color and width' : 'Circle size and color'}: ${METRIC_NAME[S.metric]}</div>
       <div class="bar" style="background:linear-gradient(90deg,${RAMP.join(',')})"></div>
-      <div class="ends"><span>0</span><span>${valText(vmax)}</span></div>`;
+      <div class="ends"><span>0</span><span>${valText(vmaxP)}${playing ? ' (held while playing)' : ''}</span></div>`;
   }
   lg.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:6px"><span style="color:#F7931A">━</span> Arlington County line &nbsp;<span style="color:#8B8F97">┅</span> RB station areas</div>`
     + (S.metro ? `<div class="note"><span style="color:#7CB7FF">◯</span> Metro exits per day (WMATA, all day), change vs comparison</div>` : '')
@@ -439,7 +464,8 @@ function totals(win, filter) {
   for (const x of win.rows) { const b = BLOCKS[x.block_id]; if (!b || !filter(b)) continue; s += x.s; o += x.o; r += x.r; }
   return { s, o, r };
 }
-function scopeFilter() { return S.scope === 'rb' ? b => b.rb : () => true; }
+function scopeFilter() { return b => (S.scope === 'rb' ? b.rb : true) && (!S.area || b.area === S.area); }
+const scopeName = () => S.area || (S.scope === 'rb' ? 'RB corridor' : 'Arlington County');
 function sumVal(t, nd, spaces) {
   if (!nd) return null;
   if (S.metric === 's') return t.s / nd;
@@ -449,16 +475,19 @@ function sumVal(t, nd, spaces) {
   if (S.metric === 't') return spaces ? t.s / (spaces * nd) : null;
   return spaces ? t.o / (spaces * 60 * hoursIn() * nd) : null;
 }
-function spacesOf(filter) { return Object.values(BLOCKS).filter(b => filter(b) && b.spaces).reduce((a, b) => a + b.spaces, 0); }
+function spacesOf(filter, r) {   // paid spaces on blocks that were metering during window r (first/last seen in the feed)
+  return Object.values(BLOCKS).filter(b => filter(b) && b.spaces && (!r || (b.first_d <= r[1] && b.last_d >= r[0]))).reduce((a, b) => a + b.spaces, 0);
+}
 
 function paintSummary() {
-  const { A, B } = LAST, f = scopeFilter(), sp = spacesOf(f);
+  const { A, B, F } = LAST, f = scopeFilter();
   const ta = totals(A, f), tb = B ? totals(B, f) : null;
-  const va = sumVal(ta, A.nd, sp), vb = B ? sumVal(tb, B.nd, sp) : null, ch = B && vb ? va / vb - 1 : null;
+  const va = sumVal(ta, A.nd, spacesOf(f, F.a)), vb = B ? sumVal(tb, B.nd, spacesOf(f, F.b)) : null, ch = B && vb ? va / vb - 1 : null;
   const label = { s: 'Sessions / day', r: 'Revenue / day', o: 'Paid occupancy', p: 'Effective $/hr paid', t: 'Turnover / space / day', d: 'Avg paid stay' }[S.metric];
   $('#kpis').innerHTML = `
-    <div class="kpi"><div class="l">${label} · period</div><div class="v">${valText(va).replace('/day', '')}</div><div class="s">${A.nd} days</div></div>
-    <div class="kpi"><div class="l">${B ? 'Change vs comparison' : 'No comparison'}</div><div class="v ${cls(ch)}">${pct(ch)}</div><div class="s">${B ? 'was ' + valText(vb).replace('/day', '') : ''}</div></div>`;
+    <div class="kpi"><div class="l">${label} · ${esc(scopeName())}</div><div class="v">${valText(va).replace('/day', '').replace(' per space', '')}</div><div class="s">${A.nd} clean days</div></div>
+    <div class="kpi"><div class="l">${B ? (S.cmp === 'ly' ? 'YoY change' : 'Change vs comparison') : 'No comparison'}</div><div class="v ${cls(ch)}">${pct(ch)}</div><div class="s">${B ? 'was ' + valText(vb).replace('/day', '').replace(' per space', '') + (va != null && vb != null ? ' · ' + deltaText({ va, vb }) : '') : ''}</div></div>`
+    + enforcementNote(f);
   // sub-areas
   const areas = {};
   for (const o of LAST.out) { const a = o.blk.area || 'Unknown'; (areas[a] ||= { sa: { s: 0, o: 0, r: 0 }, sb: { s: 0, o: 0, r: 0 }, sp: 0 });
@@ -466,13 +495,13 @@ function paintSummary() {
   const rows = Object.entries(areas).map(([a, x]) => { const va = sumVal(x.sa, A.nd, x.sp), vb = B ? sumVal(x.sb, B.nd, x.sp) : null;
     return { a, va, vb, ch: B && vb ? va / vb - 1 : null }; }).sort((x, y) => (y.va || 0) - (x.va || 0));
   $('#areas').innerHTML = `<tr><th>Area <span style="font-weight:400">(click to show on map)</span></th><th>Period</th>${B ? '<th>Compare</th><th>Chg</th>' : ''}${MET ? '<th>Metro exits/day</th>' : ''}</tr>` + rows.map(r =>
-    `<tr class="clk${r.a === S.area ? ' on' : ''}" data-a="${esc(r.a)}"><td><span class="sw" style="background:${AREA_COLORS[r.a] || '#555a63'}"></span>${esc(r.a)}</td><td class="n">${valText(r.va).replace('/day', '')}</td>${B ? `<td class="n">${valText(r.vb).replace('/day', '')}</td><td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}${MET ? metroCell(r.a) : ''}</tr>`).join('');
+    `<tr class="clk${r.a === S.area ? ' on' : ''}" data-a="${esc(r.a)}"><td><span class="sw" style="background:${AREA_COLORS[r.a] || '#555a63'}"></span>${esc(r.a)}</td><td class="n">${valText(r.va).replace('/day', '').replace(' per space', '')}</td>${B ? `<td class="n">${valText(r.vb).replace('/day', '').replace(' per space', '')}</td><td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}${MET ? metroCell(r.a) : ''}</tr>`).join('');
   paintTop();
   // movers: biggest absolute change in per-day value
-  const mv = LAST.out.filter(o => o.chg != null).map(o => ({ ...o, d: o.va - o.vb })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 12);
+  const mv = LAST.out.filter(o => o.st === 'ok' && o.chg != null && (!S.area || o.blk.area === S.area)).map(o => ({ ...o, d: o.va - o.vb })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 12);
   $('#movhd').style.display = $('#movers').style.display = B ? '' : 'none';
   $('#movers').innerHTML = `<tr><th>Block</th><th>Period</th><th>Compare</th><th>Chg</th></tr>` + mv.map(o =>
-    `<tr class="clk" data-id="${o.id}"><td>${esc(o.blk.name)}</td><td class="n">${valText(o.va).replace('/day', '')}</td><td class="n">${valText(o.vb).replace('/day', '')}</td><td class="n ${cls(o.chg)}">${pct(o.chg)}</td></tr>`).join('');
+    `<tr class="clk" data-id="${o.id}"><td>${esc(o.blk.name)}</td><td class="n">${valText(o.va).replace('/day', '').replace(' per space', '')}</td><td class="n">${valText(o.vb).replace('/day', '').replace(' per space', '')}</td><td class="n ${cls(o.chg)}">${pct(o.chg)}<br><span style="color:var(--mut)">${deltaText(o)}</span></td></tr>`).join('');
   $$('#movers tr.clk').forEach(tr => tr.onclick = () => openDrawer(+tr.dataset.id, true));
   $$('#areas tr.clk').forEach(tr => tr.onclick = () => selectArea(tr.dataset.a));
   $('#areachip').innerHTML = S.area ? `Showing <b>${esc(S.area)}</b> <button id="areaclear">Show all</button>` : '';
@@ -525,6 +554,82 @@ async function paintTrend() {
 }
 
 function paintNotes() {}
+
+// Retail use presets: days + hours + metric. Hours end at 8 PM where meters stop (most RB blocks are MON-SAT 8 AM-8 PM).
+const USES = {
+  coffee:   { label: 'Coffee: Mon-Fri 8-10 AM, turnover', d: [1, 2, 3, 4, 5], h: [8, 10], m: 't' },
+  breakfast:{ label: 'Breakfast / brunch: Mon-Sat 8 AM-2 PM, sessions', d: [1, 2, 3, 4, 5, 6], h: [8, 14], m: 's' },
+  fastcas:  { label: 'Fast casual: Mon-Fri 11 AM-2 PM, turnover', d: [1, 2, 3, 4, 5], h: [11, 14], m: 't' },
+  fullsvc:  { label: 'Full-service restaurant: Thu-Sat 5-8 PM, sessions', d: [4, 5, 6], h: [17, 20], m: 's' },
+  fitness:  { label: 'Fitness: Mon-Fri 4-8 PM, paid occupancy', d: [1, 2, 3, 4, 5], h: [16, 20], m: 'o' },
+  services: { label: 'Personal services: Mon-Sat 10 AM-6 PM, turnover', d: [1, 2, 3, 4, 5, 6], h: [10, 18], m: 't' },
+  shopping: { label: 'Shopping / specialty: Fri-Sat 11 AM-6 PM, sessions', d: [5, 6], h: [11, 18], m: 's' },
+};
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 2200); }
+// CSV of every block in the current view: same numbers as the map, per clean day
+function exportCsv() {
+  if (!LAST) return;
+  const { A, B, F } = LAST, cols = ['block_id', 'block', 'sub_area', 'est_paid_spaces', 'meter_hours', 'sessions_per_day', 'paid_min_per_day', 'revenue_per_day',
+    'turnover_per_space', 'avg_stay_min', 'effective_rate_hr', 'cmp_sessions_per_day', 'change_pct_' + S.metric, 'change_status'];
+  const rows = LAST.out.filter(o => !S.area || o.blk.area === S.area).map(o => {
+    const sp = o.blk.spaces, s = o.sa.s / A.nd;
+    return [o.id, o.blk.name, o.blk.area, sp ?? '', o.blk.restriction || '', s.toFixed(2), (o.sa.o / A.nd).toFixed(1), (o.sa.r / 100 / A.nd).toFixed(2),
+      sp ? (s / sp).toFixed(3) : '', o.sa.s ? (o.sa.o / o.sa.s).toFixed(1) : '', o.sa.o >= 600 ? ((o.sa.r / 100) / (o.sa.o / 60)).toFixed(2) : '',
+      B ? (o.sb.s / B.nd).toFixed(2) : '', o.chg != null ? (o.chg * 100).toFixed(1) : '', o.st || ''];
+  });
+  const head = [`# RB Corridor Parking Explorer export, ${location.href}`,
+    `# period ${F.a.join(' to ')} (${A.nd} clean days)${B ? `, comparison ${F.b.join(' to ')} (${B.nd} clean days)` : ''}; days ${[...F.dows].sort().map(d => DOWN[d]).join(' ')}; hours ${F.h.join('-')}; scope ${scopeName()}`,
+    '# per clean day; source Arlington County ParkingMeter/ParkingTransactions (paid sessions, not unique vehicles or visitors)'];
+  const esc2 = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
+  const csv = head.join('\n') + '\n' + [cols, ...rows].map(r => r.map(esc2).join(',')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = `rb-parking_${F.a[0]}_${F.a[1]}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// ---------- meter enforcement hours (from each block's posted restriction text, e.g. "MON - SAT 8AM - 8PM")
+function enforcement(txt) {
+  const m = /(MON|TUE|WED|THU|FRI|SAT|SUN)\s*-\s*(MON|TUE|WED|THU|FRI|SAT|SUN).*?(\d{1,2})\s*(AM|PM)\s*-\s*(\d{1,2})\s*(AM|PM)/i.exec(txt || '');
+  if (!m) return null;
+  const D7 = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'], d0 = D7.indexOf(m[1].toUpperCase()) + 1, d1 = D7.indexOf(m[2].toUpperCase()) + 1;
+  const h = (n, ap) => (+n % 12) + (ap.toUpperCase() === 'PM' ? 12 : 0);
+  return { d0, d1, h0: h(m[3], m[4]), h1: h(m[5], m[6]) };
+}
+function enforcementNote(f) {
+  const F = LAST.F, blocks = Object.values(BLOCKS).filter(f);
+  let outH = 0, outD = 0, known = 0;
+  for (const b of blocks) {
+    const e = enforcement(b.restriction); if (!e) continue; known++;
+    if (F.h[0] < e.h0 || F.h[1] > e.h1) outH++;
+    if ([...F.dows].some(d => d < e.d0 || d > e.d1)) outD++;
+  }
+  const bits = [];
+  if (outH) bits.push(`${outH} of ${known} blocks are not metered for part of the selected hours (most meter 8 AM to 8 PM), so paid activity in those hours is zero by rule, not by demand`);
+  if (outD) bits.push(`${outD} of ${known} blocks are not metered on some selected days (Sundays on most blocks)`);
+  return bits.length ? `<div class="note warn" style="grid-column:1/-1">Enforcement: ${bits.join('; ')}. Paid occupancy counts all selected hours.</div>` : '';
+}
+
+// ---------- data coverage: which calendar days count and why the others do not
+async function paintCoverage(F) {
+  const one = async r => {
+    if (!r) return null;
+    const x = (await q(`select count(*)::int n_cal_loaded,
+        count(*) filter (where dow in (${dowList(F.dows)}))::int n_sel,
+        count(*) filter (where dow in (${dowList(F.dows)}) and ok)::int n_ok,
+        count(*) filter (where dow in (${dowList(F.dows)}) and flag = 'feed_gap')::int n_gap,
+        count(*) filter (where dow in (${dowList(F.dows)}) and flag = 'low' and holiday is not null)::int n_hol,
+        count(*) filter (where dow in (${dowList(F.dows)}) and flag = 'low' and holiday is null)::int n_low
+      from dq where d between date '${r[0]}' and date '${r[1]}'`))[0];
+    return { ...x, n_cal: days(r[0], r[1]) };
+  };
+  const a = await one(F.a), b = await one(F.b);
+  const row = (k, lab) => `<tr><td>${lab}</td><td class="n">${a[k]}</td>${b ? `<td class="n">${b[k]}</td>` : ''}</tr>`;
+  const cov = x => x.n_sel ? (100 * x.n_ok / x.n_sel).toFixed(1) + '%' : '-';
+  $('#coverage').innerHTML = `<table><tr><th></th><th>Period</th>${b ? '<th>Compare</th>' : ''}</tr>
+    ${row('n_cal', 'Calendar days')}${row('n_cal_loaded', 'Days with data loaded')}${row('n_sel', 'Selected weekdays')}
+    ${row('n_gap', 'Excluded: ParkMobile feed gap')}${row('n_hol', 'Excluded: holiday (low volume)')}${row('n_low', 'Excluded: other isolated low day')}
+    ${row('n_ok', 'Clean days used')}<tr><td>Coverage of selected weekdays</td><td class="n">${cov(a)}</td>${b ? `<td class="n">${cov(b)}</td>` : ''}</tr></table>
+    <div class="note">Every number is per clean day. A day is dropped when ParkMobile rows fall under 40% of the same weekday's median while meters look normal (a county feed gap, not demand), or when the whole day is under 40% of the same weekday in the 4 weeks before and after (holidays, storms). Data through ${M.data_through}, built ${M.built.slice(0, 10)}.</div>`;
+}
 // top blocks for retail: most different cars per space per day (turnover), or most cars per day.
 // Blocks under 3 est. paid spaces are left out: one busy space would top the list.
 function metroCell(area) {
@@ -547,23 +652,33 @@ function paintTop() {
   const { A, B } = LAST, TOPN = 15;
   const rows = LAST.out.filter(o => (!S.area || o.blk.area === S.area) && (o.blk.spaces || 0) >= 3 && o.sa.s >= MIN_SESS).map(o => {
     const sp = o.blk.spaces, cars = o.sa.s / A.nd, turn = cars / sp, stay = o.sa.o / o.sa.s;
-    const tb = B && o.sb.s >= MIN_SESS ? o.sb.s / B.nd / sp : null;
+    const tb = B && o.st === 'ok' ? o.sb.s / B.nd / sp : null;
     return { o, cars, sp, turn, stay, ch: tb ? turn / tb - 1 : null };
   }).sort((x, y) => S.rank === 't' ? y.turn - x.turn : y.cars - x.cars).slice(0, TOPN);
   press('#rankby button', b => b.dataset.r === S.rank);
   $('#topnote').textContent = `${S.area || (S.scope === 'rb' ? 'RB corridor' : 'County')}, period selected, blocks with 3+ paid spaces. Turnover = paid cars per space per day: an all-day office parker is 1.`;
   $('#top').innerHTML = `<tr><th>#</th><th>Block</th><th>Turnover</th><th>Cars/day</th><th>Spaces</th><th>Avg stay</th>${B ? '<th>Turn. chg</th>' : ''}</tr>` + rows.map((r, i) =>
     `<tr class="clk" data-id="${r.o.id}"><td class="n">${i + 1}</td><td><span class="sw" style="background:${AREA_COLORS[r.o.blk.area] || '#555a63'}"></span>${esc(r.o.blk.name)}</td>
-     <td class="n" style="color:var(--acc)">${r.turn.toFixed(1)}</td><td class="n">${fmt(r.cars, r.cars >= 100 ? 0 : 1)}</td><td class="n">${r.sp}</td><td class="n">${Math.round(r.stay)} min</td>${B ? `<td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}</tr>`).join('');
+     <td class="n" style="color:var(--acc)">${r.turn.toFixed(2)}</td><td class="n">${fmt(r.cars, r.cars >= 100 ? 0 : 1)}</td><td class="n">${r.sp}</td><td class="n">${Math.round(r.stay)} min</td>${B ? `<td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}</tr>`).join('');
   $$('#top tr.clk').forEach(tr => tr.onclick = () => openDrawer(+tr.dataset.id, true));
 }
 // ---------------------------------------------------------------- drawer
+function nearestMetro(b) {
+  let best = null;
+  for (const f of METRO_PTS?.features || []) {
+    const [x, y] = f.geometry.coordinates;
+    const dm = Math.hypot((x - b.lon) * 111320 * Math.cos(b.lat * Math.PI / 180), (y - b.lat) * 110540);
+    if (!best || dm < best.d) best = { d: dm, n: f.properties.short || f.properties.name };
+  }
+  return best ? `${best.n}, ${fmt(Math.round(best.d * 3.28084 / 50) * 50)} ft straight line` : '-';
+}
 async function openDrawer(id, fly) {
   S.sel = id; const b = BLOCKS[id]; if (!b) return;
+  const dv = ++DRAWV, F = LAST?.F || snap(), live = () => dv === DRAWV && S.sel === id;
   $('#summary').style.display = 'none'; $('#drawer').classList.add('on');
   $('#dname').textContent = b.name;
   $('#dfacts').innerHTML = [['Area', b.area], ['Est. paid spaces', b.spaces ?? '-'], ['Rate', b.rate != null ? '$' + b.rate.toFixed(2) + '/hr' : '-'],
-    ['Max stay', b.max_hours != null ? b.max_hours + ' hr' : '-'], ['Hours', b.restriction || '-'], ['Seen', `${b.first_d} to ${b.last_d}`]]
+    ['Max stay', b.max_hours != null ? b.max_hours + ' hr' : '-'], ['Hours', b.restriction || '-'], ['Nearest Metro', nearestMetro(b)], ['Seen', `${b.first_d} to ${b.last_d}`]]
     .map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('');
   const o = LAST?.out.find(x => x.id === id);
   $('#dkpis').innerHTML = `<div class="kpi"><div class="l">Period</div><div class="v">${valText(o?.va)}</div></div>
@@ -576,10 +691,12 @@ async function openDrawer(id, fly) {
   // trend + rate changes
   const tr = await q(`select strftime(m.ym, '%Y-%m-%d') ym, b.sessions / nullif(m.n, 0) v
      from (select ym, sum(ok_days)::double n from md group by 1) m left join bm b on b.ym = m.ym and b.block_id = ${id} order by m.ym`);
+  if (!live()) return;
   chart('#dtrend', { series: [{}, { label: 'Sessions / clean day', stroke: '#F7931A', width: 1.5, spanGaps: false, points: { show: tr.length < 40 } }],
     axes: [{}, { size: 48, values: (u, v) => v.map(n => fmt(n)) }], legend: { show: false } },
     [tr.map(r => D(r.ym).getTime() / 1000), tr.map(r => r.v)]);
   const pr = await q(`select strftime(ym, '%Y-%m-%d') ym, case when occ_min > 600 then rev_c / 100.0 / (occ_min / 60.0) end v from bm where block_id = ${id} order by ym`);
+  if (!live()) return;
   chart('#dprice', { series: [{}, { label: '$/hr paid', stroke: '#3DDC97', width: 1.5, spanGaps: false }],
     axes: [{}, { size: 48, values: (u, v) => v.map(n => '$' + n.toFixed(2)) }], legend: { show: false } },
     [pr.map(r => D(r.ym).getTime() / 1000), pr.map(r => r.v)]);
@@ -587,19 +704,17 @@ async function openDrawer(id, fly) {
   $('#dratenote').textContent = first && last ? `Effective price paid: $${first.v.toFixed(2)}/hr in ${first.ym.slice(0, 7)}, $${last.v.toFixed(2)}/hr in ${last.ym.slice(0, 7)}.` : '';
 
   // hourly profile and day-of-week, same engine and filters as the map (hours ignore the time filter here)
-  const eng = LAST?.eng || engineFor(S.a, S.b);
-  const save = S.h;
+  const eng = LAST?.eng || engineFor(F.a, F.b);
   const prof = async r => {
     if (!r) return null;
-    S.h = [0, 24];                                                     // hourly profile always shows all 24 hours
-    const w = await windowAgg(r, eng, 'hr'); S.h = save;
+    const w = await windowAgg(r, eng, 'hr', { ...F, h: [0, 24] });                       // hourly profile: all 24 hours
     const byH = new Array(24).fill(0); for (const x of w.rows) if (x.block_id === id) byH[x.hr] += x.s;
-    const keep = S.dows; S.dows = new Set([1, 2, 3, 4, 5, 6, 7]);      // day-of-week chart always shows all 7 days
-    const w2 = await windowAgg(r, eng, 'dow'); S.dows = keep;
+    const w2 = await windowAgg(r, eng, 'dow', { ...F, dows: new Set([1, 2, 3, 4, 5, 6, 7]) });   // day of week: all 7 days
     const byD = new Array(8).fill(0); for (const x of w2.rows) if (x.block_id === id) byD[x.dow] += x.s;
     return { h: byH.map(v => w.nd ? v / w.nd : null), d: byD.map((v, i) => w2.nByDow[i] ? v / w2.nByDow[i] : null) };
   };
-  const pa = await prof(S.a), pb = await prof(S.b);
+  const pa = await prof(F.a), pb = await prof(F.b);
+  if (!live()) return;
   const hx = [...Array(24).keys()];
   const ser = [{}, { label: 'A', stroke: '#F7931A', width: 2 }]; const dat = [hx, pa.h];
   if (pb) { ser.push({ label: 'B', stroke: '#7C8696', width: 1.5, dash: [4, 3] }); dat.push(pb.h); }
@@ -658,6 +773,7 @@ function syncControls() {
   press('#metric button', b => b.dataset.m === S.metric);
   press('#scope button', b => b.dataset.s === S.scope);
   press('#modes button', b => b.dataset.v === S.mode);
+  $('#modes button[data-v=net]').textContent = S.cmp === 'ly' ? 'YoY' : 'Change';
   press('#view button[data-w]', b => b.dataset.w === S.view);
   press('#layers button', b => !!S[b.dataset.l]);
   $('#incflag').checked = S.inc;
@@ -671,6 +787,7 @@ function filterSummary() {
   const dw = on('#dowp button') || [...S.dows].sort().map(d => DOWN[d]).join(' ');
   const hr = S.h[0] === 0 && S.h[1] === 24 ? 'all day' : `${hl(S.h[0])} to ${hl(S.h[1] % 24)}`;
   $('#fsumt').textContent = `${per} · ${cmp} · ${dw} · ${hr} · ${$$('#metric button').find(b => b.dataset.m === S.metric)?.textContent || ''}`;
+  $('#hsum').textContent = $('#fsumt').textContent + (S.area ? ` · ${S.area}` : '') + (S.sel != null && BLOCKS[S.sel] ? ` · ${BLOCKS[S.sel].name}` : '');
 }
 function setSheet(open) {
   document.body.classList.toggle('fopen', open); $('#fbtn').setAttribute('aria-expanded', String(open));
@@ -724,6 +841,15 @@ function wire() {
   };
   wireSliders();
   $('#dclose').onclick = closeDrawer;
+  $('#usep').onchange = e => { const u = USES[e.target.value]; if (!u) return;
+    S.dows = new Set(u.d); S.h = u.h; S.metric = u.m; press('#hrp button', b => b.dataset.h === S.h.join(',')); syncControls(); run(); };
+  $('#copylink').onclick = async () => {
+    try { await navigator.clipboard.writeText(location.href); toast('Link copied: opens this exact view'); }
+    catch { prompt('Copy this link', location.href); }
+  };
+  $('#csv').onclick = exportCsv;
+  $('#methbtn').onclick = () => $('#meth').showModal();
+  $('#methclose').onclick = () => $('#meth').close();
   $$('#rankby button').forEach(b => b.onclick = () => { S.rank = b.dataset.r; if (LAST) paintTop(); writeHash(); });
   $('#fbtn').onclick = () => setSheet(!document.body.classList.contains('fopen'));
   $('#fclose').onclick = () => setSheet(false);
@@ -762,17 +888,19 @@ function setHour(h) {
   press('#hrp button', b => b.dataset.h === S.h.join(',')); syncControls(); runLatest();
 }
 let playing = null;
-function stopPlay() { clearInterval(playing?.t); playing = null; $('#mplay').textContent = '▶'; $('#hplay').textContent = '▶'; }
+let SPEED = 1;
+function stopPlay() { clearInterval(playing?.t); playing = null; $('#mplay').textContent = '▶'; $('#hplay').textContent = '▶'; $('#playbadge').hidden = true; if (LAST) paintMap(); }
 function play(kind) {
   if (playing?.kind === kind) return stopPlay();
   stopPlay();
   const btn = kind === 'm' ? '#mplay' : '#hplay';
   $(btn).textContent = '❚❚';
-  playing = { kind, t: setInterval(() => {
+  playing = { kind, vmax: 0, t: setInterval(() => {
     if (running) return;                                     // wait for the map to catch up before the next frame
     if (kind === 'm') { let i = +$('#mslider').value + 1; if (i >= MONTHS.length) i = 0; setMonth(i); }
     else { let h = +$('#hslider').value + 1; if (h > 23) h = 0; setHour(h); }
-  }, kind === 'm' ? 1200 : 900) };
+    $('#playbadge').hidden = false; $('#playbadge').textContent = kind === 'm' ? $('#mval').textContent : $('#hval').textContent;
+  }, (kind === 'm' ? 1200 : 900) / SPEED) };
 }
 function wireSliders() {
   const last = M.data_through.slice(0, 7);
@@ -785,6 +913,9 @@ function wireSliders() {
     $('#tbtog').setAttribute('aria-expanded', String(open)); if (!open) stopPlay();
   };
   if (!PHONE.matches) $('#tbtog').click();          // desktop keeps the sliders open, as before
+  $$('#speed button').forEach(b => b.onclick = () => { SPEED = +b.dataset.s; press('#speed button', x => x === b);
+    if (playing) { const k = playing.kind; stopPlay(); play(k); } });
+  press('#speed button', b => b.dataset.s === '1');
   $('#mplay').onclick = () => play('m');
   $('#hplay').onclick = () => play('h');
   $('#mlabels').innerHTML = MONTHS.filter(m => m.endsWith('-01')).map((m, i) => `<span class="${i % 2 ? 'odd' : ''}">${m.slice(0, 4)}</span>`).join('');
@@ -843,7 +974,7 @@ function readHash() {
     await mapReady;
     wire();
     const fromHash = readHash();
-    if (fromHash) { clampRanges(); syncControls(); await run(); if (S.sel != null) openDrawer(S.sel, false); }
+    if (fromHash) { clampRanges(); syncControls(); await run(); if (S.sel != null) openDrawer(S.sel, true); }
     else { press('#presets button', b => b.dataset.p === 'last13'); preset('last13'); }
     if (S.sel == null && !S.area) homeView();             // open on the RB corridor unless the link points at a block or sub-area
   } catch (e) {
