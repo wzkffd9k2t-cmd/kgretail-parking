@@ -295,10 +295,11 @@ function initMap() {
                 'text-max-angle': 30, 'symbol-spacing': 280 },
       paint: { 'text-color': '#C9CCD2', 'text-halo-color': '#0E0F11', 'text-halo-width': 1.6 } });
     // Metro stops inside Arlington only; the five RB stations are drawn by our own ring layer instead
-    const RB_ST = ['Rosslyn', 'Court House', 'Clarendon', 'Virginia Square\u2013GMU', 'Ballston\u2013MU'];
+    const RB_ST = ['Rosslyn', 'Court House', 'Clarendon', 'Virginia Square\u2013GMU', 'Ballston\u2013MU',
+      ...(METRO_PTS?.features || []).map(f => f.properties.name)];   // stations we draw ourselves
     const cg = COUNTY?.features?.[0]?.geometry;
     const METRO = ['all', ['==', ['get', 'class'], 'railway'], ['==', ['get', 'subclass'], 'subway'],
-      ['!', ['in', ['get', 'name'], ['literal', RB_ST]]], ...(cg ? [['within', cg]] : [])];
+      ['has', 'name'], ['!', ['in', ['get', 'name'], ['literal', RB_ST]]], ...(cg ? [['within', cg]] : [])];
     map.addLayer({ id: 'metro-dot', type: 'circle', source: 'ofm', 'source-layer': 'poi', minzoom: 12, filter: METRO,
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 4, 16, 7], 'circle-color': '#0E0F11', 'circle-stroke-color': '#F2F2F0', 'circle-stroke-width': 2 } });
     map.addLayer({ id: 'metro-name', type: 'symbol', source: 'ofm', 'source-layer': 'poi', minzoom: 13, filter: METRO,
@@ -335,7 +336,7 @@ function paintMetro() {
     const xa = m?.na ? m.xa : null;
     const c = '#7CB7FF';
     feats.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, r: xa ? 22 + Math.sqrt(xa) / 7 : 22, c,
-      short: f.properties.name.replace(/[\u2013-](GMU|MU)$/, ''),
+      short: f.properties.short || f.properties.name.replace(/[\u2013-](GMU|MU)$/, ''),
       label: xa ? `${(xa / 1000).toFixed(1)}k/day` : 'no data',
       chgl: xa && m.chg != null ? '\n' + pct(m.chg) : '', tc: m?.chg == null ? '#A9CFFF' : m.chg >= 0 ? '#3DDC97' : '#F0616D',
       detail: xa ? `${fmt(xa)} exits and ${fmt(m.ea)} entries per day (${m.na} days)${m.chg != null ? `, exits ${pct(m.chg)} vs ${fmt(m.xb)}` : ''}` : 'No WMATA data for this period (station counts start Jan 2023)',

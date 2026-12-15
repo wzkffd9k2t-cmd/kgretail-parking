@@ -37,7 +37,15 @@ STATIONS = {
     'Clarendon': ('Clarendon', 'Clarendon', -77.095249, 38.887074),
     'Virginia Sq-GMU': ('Virginia Square–GMU', 'Virginia Square', -77.103311, 38.882945),
     'Ballston-MU': ('Ballston–MU', 'Ballston', -77.111514, 38.882005),
+    # the rest of Arlington's stations (rings on the map; not in the RB sub-area table)
+    'Arlington Cemetery': ('Arlington Cemetery', None, -77.063084, 38.884619),
+    'Pentagon': ('Pentagon', None, -77.054071, 38.869134),
+    'Pentagon City': ('Pentagon City', None, -77.059425, 38.863044),
+    'Crystal City': ('Crystal City', None, -77.050295, 38.857906),
+    'Reagan National Airport': ('Ronald Reagan Washington National Airport', None, -77.044040, 38.853420),
+    'East Falls Church': ('East Falls Church', None, -77.156821, 38.885980),
 }
+SHORT = {'Reagan National Airport': 'National Airport', 'Virginia Sq-GMU': 'Virginia Square', 'Ballston-MU': 'Ballston'}
 METRO_DIR = os.path.join(C.AGG, 'metro')
 
 VDOT = 'https://services.arcgis.com/p5v98VHDX9Atv3l7/ArcGIS/rest/services/VDOT_Bidirectional_Traffic_Volume_2025/FeatureServer/0/query'
@@ -99,7 +107,13 @@ def refresh_metro(today=None):
     while d <= today:
         want.append(d.strftime('%Y-%m'))
         d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
-    have = {f[:7] for f in os.listdir(METRO_DIR)} if os.path.isdir(METRO_DIR) else set()
+    have = set()
+    if os.path.isdir(METRO_DIR):                # a month counts as done only if every station is in it
+        con = duckdb.connect()
+        for f in os.listdir(METRO_DIR):
+            got = {r[0] for r in con.execute(f"select distinct station from read_parquet('{os.path.join(METRO_DIR, f)}')").fetchall()}
+            if set(STATIONS) <= got:
+                have.add(f[:7])
     todo = [m for m in want if m not in have] + [m for m in want[-2:] if m in have]
     for ym in todo:
         n = pull_metro_month(ym)
@@ -117,7 +131,7 @@ def metro_files(first_day, through, stage):
                     where d >= '{first_day}' and d <= '{through}' order by station, d)
                     to '{stage}/metro.parquet' (format parquet, compression zstd)""")
     feats = [{'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [lon, lat]},
-              'properties': {'station': st, 'name': label, 'area': area}}
+              'properties': {'station': st, 'name': label, 'short': SHORT.get(st, label), 'area': area, 'rb': area is not None}}
              for st, (label, area, lon, lat) in STATIONS.items()]
     json.dump({'type': 'FeatureCollection', 'features': feats}, open(f'{stage}/metro_stations.geo.json', 'w'))
     return ['metro.parquet', 'metro_stations.geo.json']
