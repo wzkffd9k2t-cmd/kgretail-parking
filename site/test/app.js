@@ -23,7 +23,7 @@ const AREA_COLORS = { Rosslyn: '#7CB7FF', Courthouse: '#B58CFF', Clarendon: '#F7
 const loaded = new Set();
 const S = {
   a: null, b: null, cmp: 'ly', dows: new Set([1, 2, 3, 4, 5, 6]), h: [0, 24], metric: 's', mode: 'net', scope: 'rb',
-  inc: false, sel: null, view: 'blocks', area: null
+  inc: false, sel: null, view: 'blocks', area: null, rank: 't'
 };
 let LAST = null;                         // last query result for the map + panels
 
@@ -364,6 +364,7 @@ function paintSummary() {
     return { a, va, vb, ch: B && vb ? va / vb - 1 : null }; }).sort((x, y) => (y.va || 0) - (x.va || 0));
   $('#areas').innerHTML = `<tr><th>Area <span style="font-weight:400">(click to show on map)</span></th><th>Period</th>${B ? '<th>Compare</th><th>Chg</th>' : ''}</tr>` + rows.map(r =>
     `<tr class="clk${r.a === S.area ? ' on' : ''}" data-a="${esc(r.a)}"><td><span class="sw" style="background:${AREA_COLORS[r.a] || '#555a63'}"></span>${esc(r.a)}</td><td class="n">${valText(r.va).replace('/day', '')}</td>${B ? `<td class="n">${valText(r.vb).replace('/day', '')}</td><td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}</tr>`).join('');
+  paintTop();
   // movers: biggest absolute change in per-day value
   const mv = LAST.out.filter(o => o.chg != null).map(o => ({ ...o, d: o.va - o.vb })).sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 12);
   $('#movhd').style.display = $('#movers').style.display = B ? '' : 'none';
@@ -421,6 +422,22 @@ async function paintTrend() {
 }
 
 function paintNotes() {}
+// top blocks for retail: most different cars per space per day (turnover), or most cars per day.
+// Blocks under 3 est. paid spaces are left out: one busy space would top the list.
+function paintTop() {
+  const { A, B } = LAST, TOPN = 15;
+  const rows = LAST.out.filter(o => (!S.area || o.blk.area === S.area) && (o.blk.spaces || 0) >= 3 && o.sa.s >= MIN_SESS).map(o => {
+    const sp = o.blk.spaces, cars = o.sa.s / A.nd, turn = cars / sp, stay = o.sa.o / o.sa.s;
+    const tb = B && o.sb.s >= MIN_SESS ? o.sb.s / B.nd / sp : null;
+    return { o, cars, sp, turn, stay, ch: tb ? turn / tb - 1 : null };
+  }).sort((x, y) => S.rank === 't' ? y.turn - x.turn : y.cars - x.cars).slice(0, TOPN);
+  press('#rankby button', b => b.dataset.r === S.rank);
+  $('#topnote').textContent = `${S.area || (S.scope === 'rb' ? 'RB corridor' : 'County')}, period selected, blocks with 3+ paid spaces. Turnover = paid cars per space per day: an all-day office parker is 1.`;
+  $('#top').innerHTML = `<tr><th>#</th><th>Block</th><th>Turnover</th><th>Cars/day</th><th>Spaces</th><th>Avg stay</th>${B ? '<th>Turn. chg</th>' : ''}</tr>` + rows.map((r, i) =>
+    `<tr class="clk" data-id="${r.o.id}"><td class="n">${i + 1}</td><td><span class="sw" style="background:${AREA_COLORS[r.o.blk.area] || '#555a63'}"></span>${esc(r.o.blk.name)}</td>
+     <td class="n" style="color:var(--acc)">${r.turn.toFixed(1)}</td><td class="n">${fmt(r.cars, r.cars >= 100 ? 0 : 1)}</td><td class="n">${r.sp}</td><td class="n">${Math.round(r.stay)} min</td>${B ? `<td class="n ${cls(r.ch)}">${pct(r.ch)}</td>` : ''}</tr>`).join('');
+  $$('#top tr.clk').forEach(tr => tr.onclick = () => openDrawer(+tr.dataset.id, true));
+}
 // ---------------------------------------------------------------- drawer
 async function openDrawer(id, fly) {
   S.sel = id; const b = BLOCKS[id]; if (!b) return;
@@ -586,6 +603,7 @@ function wire() {
   };
   wireSliders();
   $('#dclose').onclick = closeDrawer;
+  $$('#rankby button').forEach(b => b.onclick = () => { S.rank = b.dataset.r; if (LAST) paintTop(); writeHash(); });
   $('#fbtn').onclick = () => setSheet(!document.body.classList.contains('fopen'));
   $('#fclose').onclick = () => setSheet(false);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('fopen')) setSheet(false); });
@@ -655,7 +673,7 @@ function wireSliders() {
 function writeHash() {
   const p = new URLSearchParams({ a: S.a.join(','), d: [...S.dows].sort().join(''), h: S.h.join(','), m: S.metric, v: S.mode, s: S.scope });
   if (S.b) p.set('b', S.b.join(',')); if (S.inc) p.set('inc', '1'); if (S.sel != null) p.set('sel', S.sel);
-  p.set('w', S.view); if (S.area) p.set('area', S.area); p.set('c', S.cmp);
+  p.set('w', S.view); p.set('r', S.rank); if (S.area) p.set('area', S.area); p.set('c', S.cmp);
   history.replaceState(null, '', location.pathname + location.search + '#' + p);
 }
 function readHash() {
@@ -663,6 +681,7 @@ function readHash() {
   S.a = p.get('a').split(','); S.b = p.get('b') ? p.get('b').split(',') : null;
   if (p.get('d')) S.dows = new Set([...p.get('d')].map(Number));
   if (p.get('h')) S.h = p.get('h').split(',').map(Number);
+  S.rank = p.get('r') === 's' ? 's' : 't';
   S.metric = p.get('m') || S.metric; S.mode = p.get('v') || S.mode; S.scope = p.get('s') || S.scope; S.inc = p.get('inc') === '1';
   if (p.get('sel')) S.sel = +p.get('sel');
   if (p.get('w')) S.view = p.get('w');

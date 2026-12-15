@@ -66,6 +66,8 @@ td,th{padding:4px 4px;border-bottom:1px solid var(--rule);text-align:right;white
 th{font-weight:500;color:var(--mut);font-size:11px}
 td:first-child,th:first-child{text-align:left;white-space:normal}
 td.n{font-family:var(--mono)}
+#top td:nth-child(2),#top th:nth-child(2){text-align:left;white-space:normal;min-width:150px}
+#top td:first-child,#top th:first-child{color:var(--mut);width:22px}
 tr.clk{cursor:pointer}tr.clk:hover td{background:var(--s2)}
 .chart{background:var(--s2);border:1px solid var(--rule);border-radius:8px;padding:6px 4px 2px;margin-top:6px}
 .u-legend{font-size:11px!important;color:var(--mut)}
@@ -169,6 +171,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   #left .days button{flex:1 1 40px;min-width:40px;padding:0}
   #left select,#left input[type=date]{min-height:44px;font-size:16px;min-width:0}
   #left h2{margin-top:22px}
+  #rankby button{min-height:44px}
   #right{order:2;border-left:0;border-top:0;overflow:visible;max-height:none;padding-bottom:calc(56px + env(safe-area-inset-bottom))}
   #drawer .x{min-height:44px;padding:0 14px}
   tr.clk td{padding-top:10px;padding-bottom:10px}
@@ -254,6 +257,10 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
     <div class="tw"><table id="areas"></table></div>
     <h2>Effective price paid ($/hr), RB station areas</h2>
     <div class="chart" id="prices"></div>
+    <h2>Most potential customers: top blocks</h2>
+    <div class="seg" id="rankby"><button data-r="t">Rank by turnover</button><button data-r="s">Rank by cars / day</button></div>
+    <div class="note" id="topnote"></div>
+    <div class="tw"><table id="top"></table></div>
     <h2 id="movhd">Biggest movers</h2>
     <div class="tw"><table id="movers"></table></div>
   </div>
