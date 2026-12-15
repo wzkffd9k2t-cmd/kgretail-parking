@@ -51,7 +51,14 @@ def build(first_day=None, out_dir=None):
 
     # ---------- day quality
     con.execute(f"create table dc as select * from read_parquet({_files('daycounts')}) where d >= '{first}'")
-    through = con.execute("select max(d) from dc where src <> '_pulled'").fetchone()[0]
+    # data_through = the last day every MAJOR source has reached. The county loads ParkMobile and meter (Cale) rows on
+    # different schedules (Dec 15 2026: ParkMobile through Dec 13, Cale through Dec 6); publishing past the slower one
+    # would show a fake ~25% drop. Major = at least 5% of rows in the 60 days before the newest row (excludes the
+    # retired IPS meters, last seen Nov 16 2026).
+    through = con.execute("""
+        with top as (select max(d) as t from dc where src <> '_pulled'),
+        recent as (select src, sum(n) as n, max(d) as m from dc, top where src <> '_pulled' and d > t - interval 60 day group by src)
+        select min(m) from recent where n >= 0.05 * (select sum(n) from recent)""").fetchone()[0]
     # spine = every day that was actually pulled (empty days included), up to the last day with data
     spine = [d for (d,) in con.execute(f"select distinct d from dc where src = '_pulled' and d <= '{through}' order by 1").fetchall()]
     con.execute('create table spine(d date)')
