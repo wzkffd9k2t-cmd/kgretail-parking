@@ -244,8 +244,8 @@ function initMap() {
     // WMATA stations: circle area = Metro exits per day in the period, ring color = change vs comparison
     map.addSource('metro', { type: 'geojson', data: empty });
     map.addLayer({ id: 'metro-circ', type: 'circle', source: 'metro',
-      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.32], 14, ['*', ['get', 'r'], 0.75], 16, ['get', 'r'], 18, ['*', ['get', 'r'], 1.3]],
-               'circle-color': '#0E0F11', 'circle-opacity': 0.72, 'circle-stroke-color': ['get', 'c'], 'circle-stroke-width': 2.5 } });
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.32], 14, ['*', ['get', 'r'], 0.75], 16, ['*', ['get', 'r'], 1.7], 18, ['*', ['get', 'r'], 2.4]],
+               'circle-color': '#0E0F11', 'circle-opacity': 0.35, 'circle-stroke-color': ['get', 'c'], 'circle-stroke-width': 2.5 } });
     // station name + exits inside the ring (the ring is centered on the station)
     map.addLayer({ id: 'metro-val', type: 'symbol', source: 'metro', minzoom: 12,
       layout: { 'text-field': ['format', ['concat', '\u24c2 ', ['get', 'name']], { 'text-color': '#F2F2F0' }, '\n', {},
