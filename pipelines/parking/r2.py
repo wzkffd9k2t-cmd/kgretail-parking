@@ -66,6 +66,19 @@ def down_agg(s3):
             s3.download_file(C.R2_BUCKET, k, p)
 
 
+def down_raw(s3, months):
+    """Fetch the stored raw day files of these months, so re-aggregating a month never drops days the current run
+    did not re-pull (the 35-day window starts mid-month; without this, Nov 1-9 2026 were lost on Dec 15 2026)."""
+    n = 0
+    for ym in months:
+        for k in keys(s3, f'raw/{ym}/'):
+            p = os.path.join(C.WORK, k)
+            if not os.path.exists(p):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                s3.download_file(C.R2_BUCKET, k, p); n += 1
+    print('raw days fetched from R2:', n, flush=True)
+
+
 def up_dir_months(s3, base, prefix, months):
     for ym in months:
         for root, _, fs in os.walk(base):

@@ -53,8 +53,13 @@ def main():
         d0 = today - dt.timedelta(days=C.REFRESH_DAYS)
         if s3:
             r2.down_agg(s3)                        # all history intermediates (small)
-        pull.pull_range(d0, today, force=True)
         ms = sorted({(d0 + dt.timedelta(days=i)).strftime('%Y-%m') for i in range((today - d0).days + 1)})
+        if s3:
+            r2.down_raw(s3, ms)                    # whole months, then re-pull the trailing window on top
+        m0 = d0.replace(day=1)
+        if m0 < d0:                                # any day of that first month still missing anywhere: pull it (not forced)
+            pull.pull_range(m0, d0 - dt.timedelta(days=1), force=False)
+        pull.pull_range(d0, today, force=True)
         for ym in ms:
             aggregate.aggregate_month(ym)
         if s3:
