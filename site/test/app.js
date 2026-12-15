@@ -11,7 +11,8 @@ const LOCAL = new URLSearchParams(location.search).has('local');   // test harne
 const DATA = location.origin + '/rb-parking/data/';            // live and test pages share one data folder
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-const METRIC_NAME = { s: 'sessions per clean day', o: 'paid occupancy', r: 'revenue per clean day', p: 'effective price paid ($/hr)' };
+const METRIC_NAME = { s: 'sessions per clean day', o: 'paid occupancy', r: 'revenue per clean day', p: 'effective price paid ($/hr)',
+  t: 'turnover: paid parkers per space per day', d: 'average paid stay (minutes)' };
 const DOWN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const HOURLY_MAX_DAYS = 400;            // longer windows use the monthly cube (ranges snap to whole months)
 const MIN_SESS = 20;                    // a block needs >= 20 sessions across A+B before it gets a % change
@@ -127,6 +128,8 @@ function metricVal(sum, nd, blk) {
   if (S.metric === 's') return sum.s / nd;
   if (S.metric === 'r') return sum.r / 100 / nd;
   if (S.metric === 'p') return sum.o >= 600 ? (sum.r / 100) / (sum.o / 60) : null;   // effective $/hr paid (needs 10+ paid hours)
+  if (S.metric === 'd') return sum.s >= 20 ? sum.o / sum.s : null;                      // average paid stay, minutes
+  if (S.metric === 't') return blk?.spaces ? sum.s / (blk.spaces * nd) : null;          // turnover: paid sessions per space per day
   const sp = blk?.spaces;                                  // paid occupancy: paid minutes / (spaces x minutes in window)
   return sp ? sum.o / (sp * 60 * hoursIn() * nd) : null;
 }
@@ -241,6 +244,8 @@ function initMap() {
 function valText(v) {
   if (v == null) return '-';
   if (S.metric === 'p') return '$' + v.toFixed(2) + '/hr';
+  if (S.metric === 't') return v.toFixed(1) + ' per space';
+  if (S.metric === 'd') return Math.round(v) + ' min';
   return S.metric === 's' ? fmt(v, v >= 100 ? 0 : 1) + '/day' : S.metric === 'r' ? '$' + fmt(v, 0) + '/day' : (v * 100).toFixed(0) + '%';
 }
 
@@ -309,6 +314,8 @@ function sumVal(t, nd, spaces) {
   if (S.metric === 's') return t.s / nd;
   if (S.metric === 'r') return t.r / 100 / nd;
   if (S.metric === 'p') return t.o >= 600 ? (t.r / 100) / (t.o / 60) : null;
+  if (S.metric === 'd') return t.s >= 20 ? t.o / t.s : null;
+  if (S.metric === 't') return spaces ? t.s / (spaces * nd) : null;
   return spaces ? t.o / (spaces * 60 * hoursIn() * nd) : null;
 }
 function spacesOf(filter) { return Object.values(BLOCKS).filter(b => filter(b) && b.spaces).reduce((a, b) => a + b.spaces, 0); }
@@ -317,7 +324,7 @@ function paintSummary() {
   const { A, B } = LAST, f = scopeFilter(), sp = spacesOf(f);
   const ta = totals(A, f), tb = B ? totals(B, f) : null;
   const va = sumVal(ta, A.nd, sp), vb = B ? sumVal(tb, B.nd, sp) : null, ch = B && vb ? va / vb - 1 : null;
-  const label = { s: 'Sessions / day', r: 'Revenue / day', o: 'Paid occupancy', p: 'Effective $/hr paid' }[S.metric];
+  const label = { s: 'Sessions / day', r: 'Revenue / day', o: 'Paid occupancy', p: 'Effective $/hr paid', t: 'Turnover / space / day', d: 'Avg paid stay' }[S.metric];
   $('#kpis').innerHTML = `
     <div class="kpi"><div class="l">${label} · period</div><div class="v">${valText(va).replace('/day', '')}</div><div class="s">${A.nd} days</div></div>
     <div class="kpi"><div class="l">${B ? 'Change vs comparison' : 'No comparison'}</div><div class="v ${cls(ch)}">${pct(ch)}</div><div class="s">${B ? 'was ' + valText(vb).replace('/day', '') : ''}</div></div>`;
