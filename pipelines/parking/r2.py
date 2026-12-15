@@ -99,6 +99,42 @@ def publish(s3):
     print('published', man['data_through'])
 
 
+SITE_TYPES = {'html': 'text/html; charset=utf-8', 'js': 'text/javascript; charset=utf-8', 'css': 'text/css; charset=utf-8',
+              'json': 'application/json', 'svg': 'image/svg+xml', 'png': 'image/png'}
+
+
+def up_site(s3, folder, prefix):
+    """Mirror a local site folder to an R2 prefix (upload all, delete keys no longer present)."""
+    have, keep = keys(s3, prefix), set()
+    for root, _, fs in os.walk(folder):
+        for f in fs:
+            p = os.path.join(root, f)
+            k = prefix + os.path.relpath(p, folder).replace(os.sep, '/')
+            keep.add(k)
+            ct = SITE_TYPES.get(f.rsplit('.', 1)[-1].lower(), 'application/octet-stream')
+            s3.upload_file(p, C.R2_BUCKET, k, ExtraArgs={'ContentType': ct, 'CacheControl': 'no-cache'})
+    for k in have:
+        if k not in keep:
+            s3.delete_object(Bucket=C.R2_BUCKET, Key=k)
+    print('site', folder, '->', prefix, len(keep), 'files')
+
+
+def promote(s3, src='app-test/', dst='app/'):
+    """Copy the test site over the live site (server-side copies), then drop live keys the test site no longer has."""
+    srck, dstk = keys(s3, src), keys(s3, dst)
+    if not srck:
+        sys.exit('nothing under ' + src)
+    keep = set()
+    for k in srck:
+        nk = dst + k[len(src):]
+        keep.add(nk)
+        s3.copy_object(Bucket=C.R2_BUCKET, Key=nk, CopySource={'Bucket': C.R2_BUCKET, 'Key': k}, MetadataDirective='COPY')
+    for k in dstk:
+        if k not in keep:
+            s3.delete_object(Bucket=C.R2_BUCKET, Key=k)
+    print('promoted', len(keep), 'files', src, '->', dst)
+
+
 if __name__ == '__main__':
     cmd, args = sys.argv[1], sys.argv[2:]
     s3 = client()
@@ -110,3 +146,7 @@ if __name__ == '__main__':
         up_dir_months(s3, C.RAW, 'raw/', args)
     elif cmd == 'publish':
         publish(s3)
+    elif cmd == 'up-site':
+        up_site(s3, args[0], args[1])
+    elif cmd == 'promote':
+        promote(s3)

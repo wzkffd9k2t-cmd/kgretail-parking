@@ -23,6 +23,7 @@ import duckdb
 import holidays
 
 import config as C
+import geo
 
 
 def _files(sub):
@@ -146,6 +147,13 @@ def build():
                                      'restriction': rs, 'first': str(f0), 'last': str(f1)}})
     json.dump({'type': 'FeatureCollection', 'features': feats}, open(f'{stage}/blocks.geo.json', 'w'), separators=(',', ':'))
 
+    # ---------- map geometry: county outline, RB station areas, block street segments (Arlington GIS)
+    blist = [dict(zip(['block_id', 'block_nbr', 'street', 'side', 'lat', 'lon'], r)) for r in
+             con.execute('select block_id, block_nbr, street, side, lat, lon from blocks order by block_id').fetchall()]
+    geo_files, geo_match = geo.build_geo(blist)
+    for name, fc in geo_files.items():
+        json.dump(fc, open(f'{stage}/{name}', 'w'), separators=(',', ':'))
+
     # ---------- manifest (hashed names -> immutable caching; manifest itself is no-cache)
     files = {}
     for p in sorted(glob.glob(os.path.join(stage, '**', '*.*'), recursive=True)):
@@ -160,7 +168,7 @@ def build():
         "select (select count(*) from hh), (select count(*) from cube), (select count(*) from blocks), (select count(*) from dq), (select count(*) from dq where ok)").fetchone())}
     manifest = {'built': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'data_through': str(through),
                 'first_day': first, 'years': years, 'hourly_months': hmonths, 'rb_areas': C.RB_AREAS, 'files': out, 'counts': counts,
-                'sizes': {k: os.path.getsize(os.path.join(C.OUT, v)) for k, v in out.items()}}
+                'sizes': {k: os.path.getsize(os.path.join(C.OUT, v)) for k, v in out.items()}, 'geo_match': geo_match}
     json.dump(manifest, open(os.path.join(C.OUT, 'manifest.json'), 'w'), indent=1)
     print(json.dumps({'data_through': manifest['data_through'], 'counts': counts}, default=str))
     return manifest

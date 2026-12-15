@@ -1,0 +1,28 @@
+# Publishes site/test/ to R2 app-test/ -> kgretail.com/rb-parking/test/  (no wrangler deploy needed)
+name: Site test publish
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/test/**']
+  workflow_dispatch: {}
+
+concurrency:
+  group: site-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install boto3
+      - working-directory: pipelines/parking
+        run: python r2.py up-site ../../site/test app-test/

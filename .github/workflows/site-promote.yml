@@ -1,0 +1,29 @@
+# Copies the test site (R2 app-test/) over the live site (R2 app/) -> kgretail.com/rb-parking/
+# Run only when KG approves the test site. Type PROMOTE to confirm.
+name: Site promote test to live
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm: { description: 'Type PROMOTE', required: true }
+
+concurrency:
+  group: site-publish
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: ${{ inputs.confirm == 'PROMOTE' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install boto3
+      - working-directory: pipelines/parking
+        run: python r2.py promote
