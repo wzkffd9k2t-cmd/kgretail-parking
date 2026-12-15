@@ -599,7 +599,8 @@ function enforcementNote(f) {
   let outH = 0, outD = 0, known = 0;
   for (const b of blocks) {
     const e = enforcement(b.restriction); if (!e) continue; known++;
-    if (F.h[0] < e.h0 || F.h[1] > e.h1) outH++;
+    const allDay = F.h[0] === 0 && F.h[1] === 24;          // all day is the default view: no warning there
+    if (!allDay && (F.h[0] < e.h0 || F.h[1] > e.h1)) outH++;
     if ([...F.dows].some(d => d < e.d0 || d > e.d1)) outD++;
   }
   const bits = [];
