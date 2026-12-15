@@ -684,7 +684,7 @@ function readHash() {
   if (p.get('d')) S.dows = new Set([...p.get('d')].map(Number));
   if (p.get('h')) S.h = p.get('h').split(',').map(Number);
   S.rank = p.get('r') === 's' ? 's' : 't';
-  S.metric = p.get('m') || S.metric; S.mode = p.get('v') || S.mode; S.scope = p.get('s') || S.scope; S.inc = p.get('inc') === '1';
+  S.metric = p.get('m') || S.metric; S.scope = p.get('s') || S.scope; S.inc = p.get('inc') === '1';
   if (p.get('sel')) S.sel = +p.get('sel');
   if (p.get('w')) S.view = p.get('w');
   if (p.get('c')) S.cmp = p.get('c');
