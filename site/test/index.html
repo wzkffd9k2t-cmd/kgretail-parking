@@ -87,45 +87,91 @@ tr.on td{background:#2a1d0c}
 .tv{font:500 12px var(--mono);color:var(--ink);text-align:right;white-space:nowrap}
 .tr input{width:100%;accent-color:#F7931A}
 #mlabels,.hl{display:flex;justify-content:space-between;font:500 9px var(--mono);color:var(--mut);margin-top:-2px}
-#legend{bottom:118px}
+#legend{bottom:184px}
+#timebar{bottom:46px}
+#busy{right:52px}
+.maplibregl-ctrl-top-right{top:40px}
+.tr{min-width:0}
 .err{color:var(--down);padding:16px;font-family:var(--mono)}
-@media (max-width:760px){
-  .app{display:flex;flex-direction:column;height:auto;min-height:100vh;min-height:100dvh;
-    padding-bottom:calc(env(safe-area-inset-bottom,0px) + 84px)}   /* room to scroll the last controls above Safari's bottom bar */
-  header{flex-wrap:wrap;height:auto;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top,0px));gap:2px 10px}
-  header h1{font-size:15px}
-  header .meta{margin-left:0;width:100%;white-space:normal}
-  #map{order:1;height:58vh;height:58svh;min-height:340px;flex:none}
-  #left{order:2;border-right:0;border-top:1px solid var(--rule);overflow:visible}
-  #right{order:3;border-left:0;border-top:1px solid var(--rule);overflow:visible;max-height:none}
+#fbar,.lhd,#mapfoot{display:none}
+#tbrows{display:grid;gap:6px}
+#tbtog{background:none;border:0;color:var(--mut);font:600 11px Inter;text-transform:uppercase;letter-spacing:.06em;cursor:pointer;padding:2px 0;text-align:left}
+#tbtog span{display:inline-block;transition:transform .15s}
+#tbtog[aria-expanded=true] span{transform:rotate(90deg)}
+#timebar.min{width:auto;padding:6px 12px}
+.lhd+h2{margin-top:4px}
+.rng2 label input{font:13px/18px Inter;text-transform:none;letter-spacing:0;color:var(--ink)}
+.rng2 label{display:grid;gap:2px;font:500 10px var(--mono);color:var(--mut);text-transform:uppercase;letter-spacing:.05em;min-width:0}
+.rng2.two{grid-template-columns:1fr 1fr}
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+@media (min-width:769px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto}#right{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule);max-height:45vh}}
+/* ---------- phones: portrait up to 768px, and landscape phones (short and not wide) ---------- */
+@media (max-width:768px), (max-height:500px) and (max-width:1000px){
+  html,body{height:auto}
+  .app{display:flex;flex-direction:column;height:auto;min-height:100dvh}
+  header{flex-wrap:wrap;height:auto;padding:10px max(12px,env(safe-area-inset-right)) 8px max(12px,env(safe-area-inset-left));gap:4px 10px}
+  header .ttl{flex-basis:100%;row-gap:2px}
+  header h1{font-size:17px;line-height:22px;white-space:normal}
+  header .meta{margin-left:0;flex-basis:100%;white-space:normal;overflow-wrap:anywhere;line-height:15px}
+  #fbar{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:30;background:var(--s1);border-bottom:1px solid var(--rule);
+    padding:6px max(12px,env(safe-area-inset-right)) 6px max(12px,env(safe-area-inset-left))}
+  #fbtn{flex:none;min-height:44px;padding:0 14px;background:var(--acc);color:var(--bg);border:0;border-radius:8px;font-weight:700;cursor:pointer}
+  #fsum{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--ink);overflow-wrap:anywhere}
+  #fbusy{display:block;font:500 10px var(--mono);color:var(--mut)}
+  #map{order:0;height:clamp(320px,52dvh,440px);flex:none}
+  #busy{display:none}
   #modes{left:8px;right:8px;transform:none;top:8px}
-  #view{top:52px;left:8px}
-  #modes button{flex:1;padding:8px 2px;font-size:12px}
-  /* phone: app.js moves #timebar out of the map, right under it, so it covers nothing */
-  #timebar{order:1;position:static;transform:none;width:auto;border-width:1px 0 0;border-radius:0;background:var(--s1);padding:10px 12px}
-  .tb{grid-template-columns:28px 44px minmax(0,1fr) 84px}
-  .tv{white-space:normal;line-height:14px;font-size:11px}
+  #modes button{flex:1;min-height:44px;padding:0 2px;font-size:12px}
+  #view{top:62px;left:8px}
+  #view button{min-height:40px}
+  .maplibregl-ctrl-top-right{top:54px}
+  .maplibregl-ctrl-group button{width:40px;height:40px}
+  #mapfoot{display:block;background:var(--s1);border-bottom:1px solid var(--rule);padding:8px max(12px,env(safe-area-inset-right)) 10px max(12px,env(safe-area-inset-left))}
+  #tbtog{min-height:44px;width:100%}
+  #mapfoot #timebar{position:static;transform:none;width:auto;background:none;border:0;border-radius:0;padding:0}
+  #mapfoot #legend{position:static;min-width:0;max-width:none;background:none;border:0;border-top:1px solid var(--rule);border-radius:0;padding:8px 0 0;margin-top:8px}
+  .tb{grid-template-columns:44px 46px minmax(0,1fr) 78px;gap:8px}
+  .tl{font-size:10px;letter-spacing:.03em}
+  #mlabels .odd{display:none}
+  .tv{white-space:normal;font-size:11px;line-height:14px}
+  .tb button{height:44px}
+  .tr input{height:28px;margin:0}
+  .tr{overflow:hidden}
   #mlabels span:nth-child(even){visibility:hidden}
-  #busy{top:52px;right:8px}
-  .maplibregl-ctrl-top-right{top:86px}
-  #legend{left:8px;bottom:8px;min-width:0;max-width:calc(100% - 16px);font-size:10px;padding:6px 8px}
-  #legend .note{font-size:10px;line-height:13px;margin-top:3px}
-  #legend .bar{margin:4px 0 2px}
-  #right{padding-bottom:24px}
-  .rng{grid-template-columns:auto 1fr 1fr}
-  input[type=date]{min-width:0;font-size:13px}
+  .tv{white-space:normal;line-height:15px}
+  /* filters: full-screen sheet, closed on load */
+  #left{position:fixed;inset:0;z-index:100;border:0;overflow:auto;overscroll-behavior:contain;visibility:hidden;transform:translateY(100%);
+    transition:transform .22s ease,visibility 0s linear .22s;padding:0 max(16px,env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+  body.fopen #left{visibility:visible;transform:none;transition:transform .22s ease}
+  body.fopen{overflow:hidden}
+  .lhd{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:2;background:var(--s1);border-bottom:1px solid var(--rule);
+    margin:0 calc(-1 * max(16px,env(safe-area-inset-right))) 4px calc(-1 * max(16px,env(safe-area-inset-left)));
+    padding:calc(8px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left))}
+  .lhd b{flex:1;font:600 16px Inter}
+  #fclose{min-height:44px;min-width:84px;background:var(--acc);color:var(--bg);border:0;border-radius:8px;font-weight:700;cursor:pointer}
+  #left .seg button{min-height:44px;padding:0 12px}
+  #left .days button{flex:1 1 40px;min-width:40px;padding:0}
+  #left select,#left input[type=date]{min-height:44px;font-size:16px;min-width:0}
+  #left h2{margin-top:22px}
+  #right{order:2;border-left:0;border-top:0;overflow:visible;max-height:none;padding-bottom:calc(56px + env(safe-area-inset-bottom))}
+  #drawer .x{min-height:44px;padding:0 14px}
+  tr.clk td{padding-top:10px;padding-bottom:10px}
+  .kpi .v{font-size:18px;line-height:24px}
 }
-@media (min-width:761px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto}#right{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule);max-height:45vh}}
+@media (max-width:340px){.kpis{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <div class="app">
 <header>
-  <a class="k" href="https://kgretail.com/" style="text-decoration:none">kgretail.com</a><h1>RB Corridor Parking Explorer</h1><span class="testtag">TEST</span>
+  <div class="ttl"><a class="k" href="https://kgretail.com/" style="text-decoration:none">kgretail.com</a><h1>RB Corridor Parking Explorer</h1><span class="testtag">TEST</span></div>
   <span class="meta" id="meta">loading</span>
 </header>
+<div id="fbar"><button id="fbtn" aria-expanded="false" aria-controls="left">Filters</button><div id="fsum"><span id="fsumt"></span><span id="fbusy"></span></div></div>
 
-<aside id="left">
+<aside id="left" aria-label="Filters">
+  <div class="lhd"><b>Filters</b><button id="fclose">Done</button></div>
   <h2>Period</h2>
   <div class="seg" id="presets">
     <button data-p="last13">Latest 13 weeks</button>
@@ -134,7 +180,7 @@ tr.on td{background:#2a1d0c}
     <button data-p="summer">Summer</button>
     <button data-p="full">Full history</button>
   </div>
-  <div class="rng2"><input type="date" id="a0"><span>to</span><input type="date" id="a1"></div>
+  <div class="rng2 two"><label>Period from<input type="date" id="a0"></label><label>Period to<input type="date" id="a1"></label></div>
 
   <h2>Compare to</h2>
   <select id="cmp">
@@ -144,7 +190,7 @@ tr.on td{background:#2a1d0c}
     <option value="none">No comparison</option>
   </select>
   <div class="note" id="cmpnote"></div>
-  <div class="rng2" id="bwrap" hidden><input type="date" id="b0"><span>to</span><input type="date" id="b1"></div>
+  <div class="rng2 two" id="bwrap" hidden><label>Compare from<input type="date" id="b0"></label><label>Compare to<input type="date" id="b1"></label></div>
 
   <h2>Day of week</h2>
   <div class="seg" id="dowp"><button data-d="123456">Mon-Sat</button><button data-d="12345">Weekdays</button><button data-d="6">Saturday</button><button data-d="1234567">All 7</button></div>
@@ -170,13 +216,17 @@ tr.on td{background:#2a1d0c}
   <div id="view"><button data-w="dots">Dots</button><button data-w="blocks">Blocks</button></div>
   <div id="legend"></div>
   <div id="busy">starting</div>
-  <div id="timebar">
+  <div id="timebar" class="min">
+    <button id="tbtog" aria-expanded="false" aria-controls="tbrows">Time playback <span>▸</span></button>
+    <div id="tbrows" hidden>
     <div class="tb"><button id="mplay" title="Play month by month">▶</button><span class="tl">Month</span>
       <div class="tr"><input type="range" id="mslider" min="0" max="1" step="1"><div id="mlabels"></div></div><span id="mval" class="tv"></span></div>
     <div class="tb"><button id="hplay" title="Play hour by hour">▶</button><span class="tl">Hour</span>
       <div class="tr"><input type="range" id="hslider" min="-1" max="23" step="1"><div class="hl"><span>All</span><span>6a</span><span>12p</span><span>6p</span><span>11p</span></div></div><span id="hval" class="tv"></span></div>
+    </div>
   </div>
 </div>
+<div id="mapfoot"></div>
 
 <aside id="right">
   <div id="summary">
@@ -186,11 +236,11 @@ tr.on td{background:#2a1d0c}
     <div class="chart" id="trend"></div>
     <h2>By sub-area</h2>
     <div class="note" id="areachip"></div>
-    <table id="areas"></table>
+    <div class="tw"><table id="areas"></table></div>
     <h2>Effective price paid ($/hr), RB station areas</h2>
     <div class="chart" id="prices"></div>
     <h2 id="movhd">Biggest movers</h2>
-    <table id="movers"></table>
+    <div class="tw"><table id="movers"></table></div>
   </div>
   <div id="drawer">
     <div class="hd"><h3 id="dname"></h3><button class="x" id="dclose" aria-label="Close">Back</button></div>

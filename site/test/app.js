@@ -22,7 +22,7 @@ let AREAS = null, COUNTY = null, LINES = new Map();   // map geometry from Arlin
 const AREA_COLORS = { Rosslyn: '#7CB7FF', Courthouse: '#B58CFF', Clarendon: '#F7931A', 'Virginia Square': '#3DDC97', Ballston: '#F0616D' };
 const loaded = new Set();
 const S = {
-  a: null, b: null, cmp: 'ly', dows: new Set([1, 2, 3, 4, 5, 6]), h: [0, 24], metric: 's', mode: 'volume', scope: 'rb',
+  a: null, b: null, cmp: 'ly', dows: new Set([1, 2, 3, 4, 5, 6]), h: [0, 24], metric: 's', mode: 'net', scope: 'rb',
   inc: false, sel: null, view: 'blocks', area: null
 };
 let LAST = null;                         // last query result for the map + panels
@@ -37,7 +37,9 @@ const addDays = (s, n) => iso(new Date(D(s).getTime() + n * 864e5));
 const days = (a, b) => Math.round((D(b) - D(a)) / 864e5) + 1;
 const monthStart = s => s.slice(0, 8) + '01';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function busy(t) { $('#busy').textContent = t; }
+function busy(t) { $('#busy').textContent = t; $('#fbusy').textContent = t; }
+// phones (portrait <= 768px, or a landscape phone): filters in a sheet, time sliders + legend below the map
+const PHONE = matchMedia('(max-width:768px), (max-height:500px) and (max-width:1000px)');
 
 async function q(sql) {
   const r = await conn.query(sql);
@@ -189,6 +191,9 @@ function initMap() {
     center: [-77.09, 38.889], zoom: 14
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  new ResizeObserver(() => map.resize()).observe($('#map'));
+  if (LOCAL || new URLSearchParams(location.search).has('debug')) window.__map = map;   // test harness only
+  placeOverlays(); PHONE.addEventListener('change', placeOverlays);
   map.on('error', e => { if (!/openfreemap/.test(e?.error?.message || '')) console.warn(e?.error || e); });
   return new Promise(res => map.on('load', () => {
     const empty = { type: 'FeatureCollection', features: [] };
@@ -237,6 +242,19 @@ function initMap() {
     });
     map.on('mouseleave', 'dots', () => { map.getCanvas().style.cursor = ''; popup.remove(); });
     map.on('click', 'dots', e => openDrawer(e.features[0].properties.id, true));
+    // street names (zoom 15+) and Metro stations (zoom 12+) from the OpenFreeMap tiles (OpenStreetMap data)
+    map.addLayer({ id: 'street-names', type: 'symbol', source: 'ofm', 'source-layer': 'transportation_name', minzoom: 15,
+      filter: ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor'], true, false],
+      layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': ['interpolate', ['linear'], ['zoom'], 15, 10, 18, 13],
+                'text-max-angle': 30, 'symbol-spacing': 280 },
+      paint: { 'text-color': '#C9CCD2', 'text-halo-color': '#0E0F11', 'text-halo-width': 1.6 } });
+    const METRO = ['all', ['==', ['get', 'class'], 'railway'], ['==', ['get', 'subclass'], 'subway']];
+    map.addLayer({ id: 'metro-dot', type: 'circle', source: 'ofm', 'source-layer': 'poi', minzoom: 12, filter: METRO,
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 4, 16, 7], 'circle-color': '#0E0F11', 'circle-stroke-color': '#F2F2F0', 'circle-stroke-width': 2 } });
+    map.addLayer({ id: 'metro-name', type: 'symbol', source: 'ofm', 'source-layer': 'poi', minzoom: 13, filter: METRO,
+      layout: { 'text-field': ['concat', 'Ⓜ ', ['get', 'name']], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 17, 14],
+                'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-allow-overlap': false },
+      paint: { 'text-color': '#F2F2F0', 'text-halo-color': '#0E0F11', 'text-halo-width': 2 } });
     res();
   }));
 }
@@ -300,8 +318,18 @@ function chart(el, opts, data) {
   const box = $(el); box.innerHTML = '';
   const w = box.clientWidth - 8;
   charts[el] = new uPlot({ width: w, height: 150, ...opts,
-    axes: (opts.axes || [{}, {}]).map(a => ({ stroke: '#8B8F97', grid: { stroke: '#2C2F35', width: 1 }, ticks: { stroke: '#2C2F35' }, font: '11px Inter', ...a })) }, data, box);
+    axes: (opts.axes || [{}, {}]).map((a, i) => ({ stroke: '#8B8F97', grid: { stroke: '#2C2F35', width: 1 }, ticks: { stroke: '#2C2F35' }, font: '11px Inter',
+      space: i === 0 ? (PHONE.matches ? 72 : 50) : 30, ...a })) }, data, box);
+  watchChart(el);
 }
+
+// keep each chart the width of its box (rotation, layout switch, window resize)
+const chartRO = new ResizeObserver(es => { for (const e of es) {
+  const u = charts['#' + e.target.id]; const w = Math.floor(e.target.clientWidth - 8);
+  if (u && w > 0 && Math.abs(u.width - w) > 1) u.setSize({ width: w, height: u.height });
+} });
+const watched = new Set();
+function watchChart(el) { if (!watched.has(el)) { watched.add(el); chartRO.observe($(el)); } }
 
 function totals(win, filter) {
   let s = 0, o = 0, r = 0;
@@ -405,7 +433,7 @@ async function openDrawer(id, fly) {
   $('#dkpis').innerHTML = `<div class="kpi"><div class="l">Period</div><div class="v">${valText(o?.va)}</div></div>
     <div class="kpi"><div class="l">vs comparison</div><div class="v ${cls(o?.chg)}">${pct(o?.chg)}</div><div class="s">${S.b ? 'was ' + valText(o?.vb) : ''}</div></div>`;
   if (fly) map.easeTo({ center: [b.lon, b.lat], zoom: Math.max(map.getZoom(), 16) });
-  if (fly && window.innerWidth <= 760) $('#right').scrollIntoView({ behavior: 'smooth' });   // phone: drawer sits below the map
+  if (fly && PHONE.matches) $('#right').scrollIntoView({ behavior: 'smooth' });   // phone: drawer sits below the map
   if (LAST) paintMap();
   writeHash();
 
@@ -496,6 +524,27 @@ function syncControls() {
   press('#modes button', b => b.dataset.v === S.mode);
   press('#view button', b => b.dataset.w === S.view);
   $('#incflag').checked = S.inc;
+  filterSummary();
+}
+// one-line summary of the active filters for the phone filter bar
+function filterSummary() {
+  const on = sel => $$(sel).find(b => b.getAttribute('aria-pressed') === 'true')?.textContent;
+  const per = on('#presets button') || (S.a ? `${S.a[0]} to ${S.a[1]}` : '');
+  const cmp = S.cmp === 'none' || !S.b ? 'no comparison' : S.cmp === 'custom' ? `vs ${S.b[0]} to ${S.b[1]}` : 'vs ' + $('#cmp').selectedOptions[0].textContent.toLowerCase();
+  const dw = on('#dowp button') || [...S.dows].sort().map(d => DOWN[d]).join(' ');
+  const hr = S.h[0] === 0 && S.h[1] === 24 ? 'all day' : `${hl(S.h[0])} to ${hl(S.h[1] % 24)}`;
+  $('#fsumt').textContent = `${per} · ${cmp} · ${dw} · ${hr} · ${$$('#metric button').find(b => b.dataset.m === S.metric)?.textContent || ''}`;
+}
+function setSheet(open) {
+  document.body.classList.toggle('fopen', open); $('#fbtn').setAttribute('aria-expanded', String(open));
+  if (open) $('#fclose').focus(); else { $('#fbtn').focus({ preventScroll: true }); map?.resize(); }
+}
+function placeOverlays() {                 // move the time sliders and legend under the map on phones, back onto it on desktop
+  const phone = PHONE.matches, home = phone ? $('#mapfoot') : $('#map');
+  for (const id of ['#timebar', '#legend']) if ($(id).parentElement !== home) home.appendChild($(id));
+  if (!phone) setSheet(false);
+  if (map) { phone ? map.cooperativeGestures.enable() : map.cooperativeGestures.disable(); map.resize(); }
+  setTimeout(() => $('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'), 0);   // attribution starts as the (i) button
 }
 function wire() {
   $('#dows').innerHTML = DOWN.slice(1).map((d, i) => `<button data-d="${i + 1}">${d}</button>`).join('');
@@ -527,6 +576,9 @@ function wire() {
   };
   wireSliders();
   $('#dclose').onclick = closeDrawer;
+  $('#fbtn').onclick = () => setSheet(!document.body.classList.contains('fopen'));
+  $('#fclose').onclick = () => setSheet(false);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('fopen')) setSheet(false); });
 }
 
 // ---------------------------------------------------------------- time sliders on the map
@@ -538,7 +590,7 @@ function syncSliders() {
   const one = S.a && S.a[0].slice(0, 7) === S.a[1].slice(0, 7) && S.a[0].endsWith('-01');
   const i = MONTHS.indexOf(S.a[0].slice(0, 7));
   $('#mslider').value = one && i >= 0 ? i : MONTHS.length - 1;
-  $('#mval').textContent = one ? D(S.a[0]).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'Drag to pick a month';
+  $('#mval').textContent = one ? D(S.a[0]).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'Pick a month';
   const single = S.h[1] - S.h[0] === 1;
   $('#hslider').value = single ? S.h[0] : -1;
   $('#hval').textContent = S.h[0] === 0 && S.h[1] === 24 ? 'All day' : `${hl(S.h[0])} to ${hl(S.h[1] % 24)}`;
@@ -579,9 +631,14 @@ function wireSliders() {
   $('#mslider').max = MONTHS.length - 1;
   $('#mslider').oninput = e => { stopPlay(); setMonth(+e.target.value); };
   $('#hslider').oninput = e => { stopPlay(); setHour(+e.target.value); };
+  $('#tbtog').onclick = () => {                       // time playback starts collapsed; open on demand
+    const open = $('#tbrows').hidden; $('#tbrows').hidden = !open; $('#timebar').classList.toggle('min', !open);
+    $('#tbtog').setAttribute('aria-expanded', String(open)); if (!open) stopPlay();
+  };
+  if (!PHONE.matches) $('#tbtog').click();          // desktop keeps the sliders open, as before
   $('#mplay').onclick = () => play('m');
   $('#hplay').onclick = () => play('h');
-  $('#mlabels').innerHTML = MONTHS.filter(m => m.endsWith('-01')).map(m => `<span>${m.slice(0, 4)}</span>`).join('');
+  $('#mlabels').innerHTML = MONTHS.filter(m => m.endsWith('-01')).map((m, i) => `<span class="${i % 2 ? 'odd' : ''}">${m.slice(0, 4)}</span>`).join('');
 }
 
 // shareable state in the URL hash: #a=..,..&b=..,..&d=12345&h=17,21&m=s&v=gain&s=rb&sel=123
