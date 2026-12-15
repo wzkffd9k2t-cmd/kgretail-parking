@@ -244,12 +244,15 @@ function initMap() {
     // WMATA stations: circle area = Metro exits per day in the period, ring color = change vs comparison
     map.addSource('metro', { type: 'geojson', data: empty });
     map.addLayer({ id: 'metro-circ', type: 'circle', source: 'metro',
-      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.6], 15, ['get', 'r'], 18, ['*', ['get', 'r'], 1.6]],
-               'circle-color': '#7CB7FF', 'circle-opacity': 0.16, 'circle-stroke-color': ['get', 'c'], 'circle-stroke-width': 2.5 } });
-    map.addLayer({ id: 'metro-val', type: 'symbol', source: 'metro', minzoom: 12.5,
-      layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-anchor': 'top',
-                'text-offset': [0, 2.6], 'text-max-width': 30, 'text-allow-overlap': true },
-      paint: { 'text-color': '#A9CFFF', 'text-halo-color': '#0E0F11', 'text-halo-width': 2 } });
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.32], 14, ['*', ['get', 'r'], 0.75], 16, ['get', 'r'], 18, ['*', ['get', 'r'], 1.3]],
+               'circle-color': '#0E0F11', 'circle-opacity': 0.72, 'circle-stroke-color': ['get', 'c'], 'circle-stroke-width': 2.5 } });
+    // station name + exits inside the ring (the ring is centered on the station)
+    map.addLayer({ id: 'metro-val', type: 'symbol', source: 'metro', minzoom: 12,
+      layout: { 'text-field': ['format', ['concat', '\u24c2 ', ['get', 'name']], { 'text-color': '#F2F2F0' }, '\n', {},
+                  ['get', 'label'], { 'font-scale': 0.85, 'text-color': '#A9CFFF' }],
+                'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 9, 15, 12, 18, 14],
+                'text-anchor': 'center', 'text-max-width': 12, 'text-allow-overlap': true, 'text-ignore-placement': true },
+      paint: { 'text-halo-color': '#0E0F11', 'text-halo-width': 1.5 } });
     popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
     const metroHtml = p => `<b>${esc(p.name)} Metro</b><br>${esc(p.detail)}<br><span style="color:#8B8F97">WMATA faregate counts, all day, ${esc(p.span)}</span>`;
     const trafficHtml = p => `<b>${esc(p.street)}</b><br><span style="color:#8B8F97">${esc(p.from)} to ${esc(p.to)}</span><br>
@@ -284,7 +287,11 @@ function initMap() {
       layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': ['interpolate', ['linear'], ['zoom'], 15, 10, 18, 13],
                 'text-max-angle': 30, 'symbol-spacing': 280 },
       paint: { 'text-color': '#C9CCD2', 'text-halo-color': '#0E0F11', 'text-halo-width': 1.6 } });
-    const METRO = ['all', ['==', ['get', 'class'], 'railway'], ['==', ['get', 'subclass'], 'subway']];
+    // Metro stops inside Arlington only; the five RB stations are drawn by our own ring layer instead
+    const RB_ST = ['Rosslyn', 'Court House', 'Clarendon', 'Virginia Square\u2013GMU', 'Ballston\u2013MU'];
+    const cg = COUNTY?.features?.[0]?.geometry;
+    const METRO = ['all', ['==', ['get', 'class'], 'railway'], ['==', ['get', 'subclass'], 'subway'],
+      ['!', ['in', ['get', 'name'], ['literal', RB_ST]]], ...(cg ? [['within', cg]] : [])];
     map.addLayer({ id: 'metro-dot', type: 'circle', source: 'ofm', 'source-layer': 'poi', minzoom: 12, filter: METRO,
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 4, 16, 7], 'circle-color': '#0E0F11', 'circle-stroke-color': '#F2F2F0', 'circle-stroke-width': 2 } });
     map.addLayer({ id: 'metro-name', type: 'symbol', source: 'ofm', 'source-layer': 'poi', minzoom: 13, filter: METRO,
@@ -320,8 +327,8 @@ function paintMetro() {
     const st = f.properties.station, m = MET?.[st];
     const xa = m?.na ? m.xa : null;
     const c = ['net', 'gain', 'loss'].includes(S.mode) ? divColor(m?.chg) : '#7CB7FF';
-    feats.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, r: xa ? 6 + Math.sqrt(xa) / 5 : 5, c,
-      label: xa ? `${(xa / 1000).toFixed(1)}k exits/day${m.chg != null ? ' ' + pct(m.chg) : ''}` : 'no Metro data',
+    feats.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, r: xa ? 44 + Math.sqrt(xa) / 4 : 44, c,
+      label: xa ? `${(xa / 1000).toFixed(1)}k exits/day${m.chg != null ? '\n' + pct(m.chg) : ''}` : 'no data',
       detail: xa ? `${fmt(xa)} exits and ${fmt(m.ea)} entries per day (${m.na} days)${m.chg != null ? `, exits ${pct(m.chg)} vs ${fmt(m.xb)}` : ''}` : 'No WMATA data for this period (station counts start Jan 2023)',
       span: m?.d0 ? `from ${m.d0}` : 'from Jan 2023' } });
   }

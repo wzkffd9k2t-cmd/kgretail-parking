@@ -11,7 +11,8 @@ Traffic (VDOT_Bidirectional_Traffic_Volume_2025, VDOT Spatial Intelligence Group
   bidirectional ADT / AAWDT by road segment. Kept: segments with at least MIN_NEAR_M of length within NEAR_M of a
   metered block (blocks_lines), interstates and ramps dropped, the duplicate non-prime direction of divided roads dropped.
 
-Station points: DC GIS WMATA station layer (DCGIS_APPS/WMATA_Rail_Ridership/MapServer/3), read Dec 15 2026.
+Station points: the OpenStreetMap station nodes the basemap draws (read from the OpenFreeMap tiles Dec 15 2026), so the
+ring sits on the map's own station symbol.
 """
 import csv
 import datetime as dt
@@ -31,11 +32,11 @@ WMATA = 'https://exttabanalytics.wmata.com/views/RidershipDataPortal-MetroRailRi
 METRO_FIRST = dt.date(2023, 1, 1)
 # portal name -> (map label, meter-feed sub-area, lon, lat)
 STATIONS = {
-    'Rosslyn': ('Rosslyn', 'Rosslyn', -77.070911, 38.895987),
-    'Court House': ('Court House', 'Courthouse', -77.087134, 38.890183),
-    'Clarendon': ('Clarendon', 'Clarendon', -77.095396, 38.886713),
-    'Virginia Sq-GMU': ('Virginia Square-GMU', 'Virginia Square', -77.102980, 38.883374),
-    'Ballston-MU': ('Ballston-MU', 'Ballston', -77.113171, 38.882191),
+    'Rosslyn': ('Rosslyn', 'Rosslyn', -77.070910, 38.895980),
+    'Court House': ('Court House', 'Courthouse', -77.085646, 38.890774),
+    'Clarendon': ('Clarendon', 'Clarendon', -77.095249, 38.887074),
+    'Virginia Sq-GMU': ('Virginia Square–GMU', 'Virginia Square', -77.103311, 38.882945),
+    'Ballston-MU': ('Ballston–MU', 'Ballston', -77.111514, 38.882005),
 }
 METRO_DIR = os.path.join(C.AGG, 'metro')
 
