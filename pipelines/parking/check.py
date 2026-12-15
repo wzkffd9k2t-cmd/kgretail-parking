@@ -7,8 +7,9 @@ import duckdb
 import config as C
 
 
-def check(man, max_lag_days=None):
-    p = lambda k: os.path.join(C.OUT, man['files'][k])
+def check(man, max_lag_days=None, out_dir=None):
+    out_dir = out_dir or C.OUT
+    p = lambda k: os.path.join(out_dir, man['files'][k])
     con = duckdb.connect()
     errs = []
     through = dt.date.fromisoformat(man['data_through'])
@@ -20,12 +21,12 @@ def check(man, max_lag_days=None):
     if man['counts']['blocks'] < 300:
         errs.append(f"only {man['counts']['blocks']} blocks")
     # hourly totals must reconcile with the raw day counts for clean days (sessions counted once, by start hour)
-    a = con.execute(f"""select sum(sessions) from read_parquet('{os.path.join(C.OUT, 'hourly')}/*.parquet')""").fetchone()[0]
+    a = con.execute(f"""select sum(sessions) from read_parquet('{os.path.join(out_dir, 'hourly')}/*.parquet')""").fetchone()[0]
     b = con.execute(f"select sum(n_total) from read_parquet('{p('day_quality.parquet')}')").fetchone()[0]
     if b and abs(a - b) / b > 0.002:      # small gap allowed: rows with no block or end<=start are dropped
         errs.append(f'hourly sessions {a} vs raw rows {b}')
     c = con.execute(f"select sum(sessions) from read_parquet('{p('cube.parquet')}')").fetchone()[0]
-    d = con.execute(f"""select sum(h.sessions) from read_parquet('{os.path.join(C.OUT, 'hourly')}/*.parquet') h
+    d = con.execute(f"""select sum(h.sessions) from read_parquet('{os.path.join(out_dir, 'hourly')}/*.parquet') h
                         join read_parquet('{p('day_quality.parquet')}') q using (d) where q.ok""").fetchone()[0]
     if c != d:
         errs.append(f'cube {c} != hourly clean-day sessions {d}')

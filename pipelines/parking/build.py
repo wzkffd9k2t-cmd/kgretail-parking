@@ -30,22 +30,24 @@ def _files(sub):
     return sorted(glob.glob(os.path.join(C.AGG, sub, '*.parquet')))
 
 
-def _hash_name(path):
+def _hash_name(path, out):
     h = hashlib.sha256(open(path, 'rb').read()).hexdigest()[:10]
     base, ext = os.path.splitext(path)
     if base.endswith('.geo'):
         base, ext = base[:-4], '.geo' + ext
     new = f'{base}.{h}{ext}'
     os.replace(path, new)
-    return os.path.relpath(new, C.OUT).replace(os.sep, '/')
+    return os.path.relpath(new, out).replace(os.sep, '/')
 
 
-def build():
-    stage = C.OUT + '.tmp'
+def build(first_day=None, out_dir=None):
+    first_day = first_day or C.FIRST_DAY
+    out_dir = out_dir or C.OUT
+    stage = out_dir + '.tmp'
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(os.path.join(stage, 'hourly'))
     con = duckdb.connect()
-    first = C.FIRST_DAY.isoformat()
+    first = first_day.isoformat()
 
     # ---------- day quality
     con.execute(f"create table dc as select * from read_parquet({_files('daycounts')}) where d >= '{first}'")
@@ -54,7 +56,7 @@ def build():
     spine = [d for (d,) in con.execute(f"select distinct d from dc where src = '_pulled' and d <= '{through}' order by 1").fetchall()]
     con.execute('create table spine(d date)')
     con.executemany('insert into spine values (?)', [(d,) for d in spine])
-    hol = holidays.US(subdiv='VA', years=range(C.FIRST_DAY.year, through.year + 1))
+    hol = holidays.US(subdiv='VA', years=range(first_day.year, through.year + 1))
     con.execute('create table hol(d date, name varchar)')
     con.executemany('insert into hol values (?, ?)', list(hol.items()))
     era_case = 'case ' + ' '.join(f"when s.d between '{a}' and '{b}' then '{n}'" for n, a, b in C.ERAS) + ' end'
@@ -117,7 +119,9 @@ def build():
                     from cube group by all order by 1, 2) to '{stage}/block_month.parquet' (format parquet, compression zstd)""")
 
     # ---------- blocks
-    con.execute(f"create table bs as select * from read_parquet({_files('blockstats')}, filename=true)")
+    # only months inside this build's window, so a 2017+ build never picks up blocks seen only before 2017
+    bfiles = [f for f in _files('blockstats') if os.path.basename(f)[:7] >= first[:7]]
+    con.execute(f"create table bs as select * from read_parquet({bfiles}, filename=true)")
     con.execute(f"""
     create table blocks as
     with recent as (select * from bs where last_d >= (select max(last_d) from bs) - interval 365 day)
@@ -159,17 +163,17 @@ def build():
     for p in sorted(glob.glob(os.path.join(stage, '**', '*.*'), recursive=True)):
         rel = os.path.relpath(p, stage).replace(os.sep, '/')
         files[rel] = None
-    shutil.rmtree(C.OUT, ignore_errors=True)
-    os.replace(stage, C.OUT)
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.replace(stage, out_dir)
     out = {}
     for rel in files:
-        out[rel] = _hash_name(os.path.join(C.OUT, rel))
+        out[rel] = _hash_name(os.path.join(out_dir, rel), out_dir)
     counts = {k: v for k, v in zip(['hourly_rows', 'cube_rows', 'blocks', 'days', 'ok_days'], con.execute(
         "select (select count(*) from hh), (select count(*) from cube), (select count(*) from blocks), (select count(*) from dq), (select count(*) from dq where ok)").fetchone())}
     manifest = {'built': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'data_through': str(through),
                 'first_day': first, 'years': years, 'hourly_months': hmonths, 'rb_areas': C.RB_AREAS, 'files': out, 'counts': counts,
-                'sizes': {k: os.path.getsize(os.path.join(C.OUT, v)) for k, v in out.items()}, 'geo_match': geo_match}
-    json.dump(manifest, open(os.path.join(C.OUT, 'manifest.json'), 'w'), indent=1)
+                'sizes': {k: os.path.getsize(os.path.join(out_dir, v)) for k, v in out.items()}, 'geo_match': geo_match}
+    json.dump(manifest, open(os.path.join(out_dir, 'manifest.json'), 'w'), indent=1)
     print(json.dumps({'data_through': manifest['data_through'], 'counts': counts}, default=str))
     return manifest
 

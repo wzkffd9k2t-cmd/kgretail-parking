@@ -64,6 +64,12 @@ def main():
     check.check(man)                               # raises -> nothing published, last good data stays live
     if s3:
         r2.publish(s3)
+    # full history (2014-06-23 on) for the test site, same intermediates, its own manifest
+    full = C.OUT + '-full'
+    man = build.build(C.FULL_FIRST_DAY, full)
+    check.check(man, out_dir=full)
+    if s3:
+        r2.publish(s3, full, 'manifest-test.json')
 
 
 if __name__ == '__main__':

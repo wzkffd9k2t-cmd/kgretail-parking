@@ -696,9 +696,12 @@ function readHash() {
 (async function boot() {
   try {
     busy('loading manifest');
-    const mr = await fetch(DATA + 'manifest.json', { cache: 'no-cache' });
+    // test page reads the full-history build (2014-06-23 on); live reads the 2017+ build. Falls back to the live one.
+    let mr = location.pathname.includes('/rb-parking/test') ? await fetch(DATA + 'manifest-test.json', { cache: 'no-cache' }) : null;
+    if (!mr || !mr.ok) mr = await fetch(DATA + 'manifest.json', { cache: 'no-cache' });
     if (!mr.ok) throw new Error(mr.status === 404 ? 'No data published yet. The first build is still running; check back after it finishes.' : `Data manifest failed (HTTP ${mr.status}).`);
     M = await mr.json();
+    $$('.y0').forEach(e => e.textContent = M.first_day.slice(0, 4));
     $('#meta').textContent = `data through ${M.data_through} · ${M.counts.blocks} blocks · built ${M.built.slice(0, 10)}`;
     const gj = async k => M.files[k] ? (await fetch(DATA + M.files[k])).json() : null;
     [AREAS, COUNTY] = await Promise.all([gj('areas.geo.json'), gj('county.geo.json')]);

@@ -18,7 +18,8 @@ FIELDS = [
 ]
 TZ = ZoneInfo('America/New_York')
 
-FIRST_DAY = dt.date(2017, 1, 1)    # app history starts here; raw lake can go back to 2014 if wanted
+FIRST_DAY = dt.date(2017, 1, 1)    # live app history starts here (serve/manifest.json)
+FULL_FIRST_DAY = dt.date(2014, 6, 23)   # first record in the feed; test app reads serve/manifest-test.json built from here
 REFRESH_DAYS = 35                  # incremental run re-pulls this many trailing days (late rows, feed backfills)
 
 # RB Corridor = these metroAreaName values (exact strings in the feed). Everything else is still kept (county-wide).
@@ -31,7 +32,7 @@ LOW_RATIO = 0.40                   # total rows < 40% of same-weekday median -> 
 MEDIAN_WEEKS = 4                   # median of same weekday, +/- 4 weeks around the day
 
 # Analysis eras: an analytical convention for presets, not a claim about enforcement dates
-ERAS = [('pre_covid', dt.date(2017, 1, 1), dt.date(2020, 2, 29)),
+ERAS = [('pre_covid', dt.date(2014, 1, 1), dt.date(2020, 2, 29)),
         ('covid', dt.date(2020, 3, 1), dt.date(2021, 12, 31)),
         ('post', dt.date(2022, 1, 1), dt.date(2099, 12, 31))]
 

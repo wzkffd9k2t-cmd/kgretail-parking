@@ -76,27 +76,35 @@ def up_dir_months(s3, base, prefix, months):
                     s3.upload_file(p, C.R2_BUCKET, k, ExtraArgs={'ContentType': ctype(p)})
 
 
-def publish(s3):
-    man = json.load(open(os.path.join(C.OUT, 'manifest.json')))
+def publish(s3, out_dir=None, name='manifest.json'):
+    """Upload one build (data first, manifest last). Prune serve/ files that no manifest references:
+    manifest.json (live, 2017+) and manifest-test.json (test, full history) share the hashed files they have in common."""
+    out_dir = out_dir or C.OUT
+    man = json.load(open(os.path.join(out_dir, 'manifest.json')))
     have = keys(s3, 'serve/')
     for rel in man['files'].values():
         k = 'serve/' + rel
         if k not in have:                                 # hashed name: if it exists, it is identical
-            s3.upload_file(os.path.join(C.OUT, rel), C.R2_BUCKET, k,
+            s3.upload_file(os.path.join(out_dir, rel), C.R2_BUCKET, k,
                            ExtraArgs={'ContentType': ctype(rel), 'CacheControl': IMMUTABLE})
-    # keep the previous manifest's files one more cycle so open browser tabs do not 404 mid-session
+    # keep the previous version of this manifest's files one more cycle so open browser tabs do not 404 mid-session
     prev = set()
     try:
-        prev = set(json.loads(s3.get_object(Bucket=C.R2_BUCKET, Key='serve/manifest.json')['Body'].read())['files'].values())
+        prev = set(json.loads(s3.get_object(Bucket=C.R2_BUCKET, Key='serve/' + name)['Body'].read())['files'].values())
     except Exception:  # noqa: BLE001 (first publish)
         pass
-    s3.upload_file(os.path.join(C.OUT, 'manifest.json'), C.R2_BUCKET, 'serve/manifest.json',
+    s3.upload_file(os.path.join(out_dir, 'manifest.json'), C.R2_BUCKET, 'serve/' + name,
                    ExtraArgs={'ContentType': 'application/json', 'CacheControl': 'no-cache'})
-    live = set(man['files'].values()) | prev | {'manifest.json'}
+    keep = set(man['files'].values()) | prev
+    for k in keys(s3, 'serve/'):
+        if os.path.basename(k).startswith('manifest') and k.endswith('.json'):
+            keep.add(k[len('serve/'):])
+            if k != 'serve/' + name:
+                keep |= set(json.loads(s3.get_object(Bucket=C.R2_BUCKET, Key=k)['Body'].read())['files'].values())
     for k in have:
-        if k[len('serve/'):] not in live:
+        if k[len('serve/'):] not in keep:
             s3.delete_object(Bucket=C.R2_BUCKET, Key=k)
-    print('published', man['data_through'])
+    print('published', name, man['data_through'], man['first_day'])
 
 
 SITE_TYPES = {'html': 'text/html; charset=utf-8', 'js': 'text/javascript; charset=utf-8', 'css': 'text/css; charset=utf-8',
