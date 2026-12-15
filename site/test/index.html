@@ -14,7 +14,18 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:13px/18px Inter,system-ui,sans-serif}
 button,select,input{font:inherit;color:inherit}
-.app{display:grid;grid-template-columns:300px 1fr 360px;grid-template-rows:52px 1fr;height:100vh}
+.app{display:grid;grid-template-columns:300px 1fr 360px;grid-template-rows:52px 1fr auto;height:100vh}
+#left{grid-row:2/4}#right{grid-row:2/4}#map{grid-column:2;grid-row:2}
+/* desktop: time sliders + legend in a strip under the map, so nothing floats over the blocks */
+#mapfoot{display:flex;grid-column:2;grid-row:3;gap:20px;align-items:center;background:var(--s1);border-top:1px solid var(--rule);padding:8px 14px}
+#mapfoot #timebar{position:static;transform:none;width:auto;flex:1 1 auto;min-width:0;background:none;border:0;border-radius:0;padding:0}
+#mapfoot #legend{position:static;flex:0 0 250px;min-width:0;background:none;border:0;border-left:1px solid var(--rule);border-radius:0;padding:0 0 0 16px}
+#modes{left:140px;transform:none}
+#busy{display:none}
+#hbusy{font:500 11px var(--mono);color:var(--mut);white-space:nowrap;margin-left:14px}
+#mapfoot .tb{grid-template-columns:30px 52px minmax(0,1fr) 104px}
+#mlabels span{white-space:nowrap}
+@media (min-width:769px) and (max-width:1500px){#mlabels span:not(:first-child):not(:last-child){display:none}}
 header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--s1)}
 header h1{font:700 16px/1 Inter;margin:0;letter-spacing:-.01em}
 header .k{font:500 12px var(--mono);color:var(--acc)}
@@ -93,7 +104,7 @@ tr.on td{background:#2a1d0c}
 .maplibregl-ctrl-top-right{top:40px}
 .tr{min-width:0}
 .err{color:var(--down);padding:16px;font-family:var(--mono)}
-#fbar,.lhd,#mapfoot{display:none}
+#fbar,.lhd{display:none}
 #tbrows{display:grid;gap:6px}
 #tbtog{background:none;border:0;color:var(--mut);font:600 11px Inter;text-transform:uppercase;letter-spacing:.06em;cursor:pointer;padding:2px 0;text-align:left}
 #tbtog span{display:inline-block;transition:transform .15s}
@@ -105,7 +116,7 @@ tr.on td{background:#2a1d0c}
 .rng2.two{grid-template-columns:1fr 1fr}
 .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
 header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
-@media (min-width:769px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto}#right{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule);max-height:45vh}}
+@media (min-width:769px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto auto}#right{grid-column:1/-1;grid-row:4;border-left:0;border-top:1px solid var(--rule);max-height:none;overflow:visible}.app{height:auto;min-height:100vh}#map{height:62vh;min-height:420px}#left{max-height:calc(62vh + 170px);min-height:590px}#mapfoot #legend{flex-basis:210px}}
 /* ---------- phones: portrait up to 768px, and landscape phones (short and not wide) ---------- */
 @media (max-width:768px), (max-height:500px) and (max-width:1000px){
   html,body{height:auto}
@@ -121,6 +132,10 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
   #fbusy{display:block;font:500 10px var(--mono);color:var(--mut)}
   #map{order:0;height:clamp(320px,52dvh,440px);flex:none}
   #busy{display:none}
+  #hbusy{display:none}
+  #left,#right,#map,#mapfoot{grid-row:auto;grid-column:auto}
+  #map{min-height:0}
+  #left{min-height:0;max-height:none}
   #modes{left:8px;right:8px;transform:none;top:8px}
   #modes button{flex:1;min-height:44px;padding:0 2px;font-size:12px}
   #view{top:62px;left:8px}
@@ -166,7 +181,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <div class="app">
 <header>
   <div class="ttl"><a class="k" href="https://kgretail.com/" style="text-decoration:none">kgretail.com</a><h1>RB Corridor Parking Explorer</h1><span class="testtag">TEST</span></div>
-  <span class="meta" id="meta">loading</span>
+  <span class="meta" id="meta">loading</span><span id="hbusy"></span>
 </header>
 <div id="fbar"><button id="fbtn" aria-expanded="false" aria-controls="left">Filters</button><div id="fsum"><span id="fsumt"></span><span id="fbusy"></span></div></div>
 

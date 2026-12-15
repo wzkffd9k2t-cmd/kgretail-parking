@@ -37,7 +37,7 @@ const addDays = (s, n) => iso(new Date(D(s).getTime() + n * 864e5));
 const days = (a, b) => Math.round((D(b) - D(a)) / 864e5) + 1;
 const monthStart = s => s.slice(0, 8) + '01';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function busy(t) { $('#busy').textContent = t; $('#fbusy').textContent = t; }
+function busy(t) { for (const id of ['#busy', '#fbusy', '#hbusy']) $(id).textContent = t; }
 // phones (portrait <= 768px, or a landscape phone): filters in a sheet, time sliders + legend below the map
 const PHONE = matchMedia('(max-width:768px), (max-height:500px) and (max-width:1000px)');
 
@@ -540,7 +540,7 @@ function setSheet(open) {
   if (open) $('#fclose').focus(); else { $('#fbtn').focus({ preventScroll: true }); map?.resize(); }
 }
 function placeOverlays() {                 // move the time sliders and legend under the map on phones, back onto it on desktop
-  const phone = PHONE.matches, home = phone ? $('#mapfoot') : $('#map');
+  const phone = PHONE.matches, home = $('#mapfoot');        // under the map on every screen size
   for (const id of ['#timebar', '#legend']) if ($(id).parentElement !== home) home.appendChild($(id));
   if (!phone) setSheet(false);
   if (map) { phone ? map.cooperativeGestures.enable() : map.cooperativeGestures.disable(); map.resize(); }
