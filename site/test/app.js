@@ -14,7 +14,8 @@ const $$ = s => [...document.querySelectorAll(s)];
 // one build serves both pages: the TEST tag and title suffix show only under /rb-parking/test/
 if (location.pathname.includes('/rb-parking/test')) document.title += ' (test)'; else document.querySelector('.testtag')?.remove();
 const METRIC_NAME = { s: 'sessions per clean day', o: 'paid occupancy', r: 'revenue per clean day', p: 'effective price paid ($/hr)',
-  t: 'turnover: paid parkers per space per day', d: 'average paid stay (minutes)' };
+  t: 'turnover: paid parkers per space per day', d: 'average paid stay (minutes)',
+  n: 'sensor occupancy (county in-ground sensors)', c: 'paid share of occupied time (paid minutes / sensor-occupied minutes)' };
 const DOWN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const HOURLY_MAX_DAYS = 400;            // longer windows use the monthly cube (ranges snap to whole months)
 const MIN_SESS = 20;
@@ -123,6 +124,7 @@ async function windowAgg(r, eng, extraGroup = '', F = snap()) {
     const rows = await q(`select h.block_id${g}, sum(h.sessions)::double s, sum(h.occ_min)::double o, sum(h.rev_c)::double r
       from ${src} h join dq q on q.d = h.d where ${dayCond} and ${hourCond('h.hr', F.h)} group by all`);
     const nByDow = Object.fromEntries((await q(`select q.dow, count(*)::int n from dq q where ${dayCond} group by 1`)).map(x => [x.dow, x.n]));
+    if (!extraGroup) await addSensors(rows, r, eng, F);
     return { rows, nd, nByDow };
   }
   await table('cube', 'cube.parquet');
@@ -131,7 +133,35 @@ async function windowAgg(r, eng, extraGroup = '', F = snap()) {
   const rows = await q(`select block_id${g.replace('h.', '')}, sum(sessions)::double s, sum(occ_min)::double o, sum(rev_c)::double r
     from cube where ym between date '${m0}' and date '${m1}' and dow in (${dl}) and ${hourCond('hr', F.h)} group by all`);
   const nByDow = Object.fromEntries((await q(`select dow, sum(ok_days)::int n from md where ym between date '${m0}' and date '${m1}' and dow in (${dl}) group by 1`)).map(x => [x.dow, x.n]));
+  if (!extraGroup) await addSensors(rows, r, eng, F);
   return { rows, nd, nByDow };
+}
+
+// County sensor sums for the same window, only when a sensor metric is selected (test data carries them from Dec 31 2023):
+// sc = space-minutes the sensors covered, sm = space-minutes occupied, sp = paid minutes in the same zones and hours.
+const sensorMetric = () => (S.metric === 'n' || S.metric === 'c') && !!M.sensor;
+async function addSensors(rows, r, eng, F) {
+  if (!sensorMetric()) return;
+  const dl = dowList(F.dows); let sql;
+  if (eng === 'hourly') {
+    const ms = []; let y = +r[0].slice(0, 4), m = +r[0].slice(5, 7);
+    const y1 = +r[1].slice(0, 4), m1 = +r[1].slice(5, 7);
+    while (y < y1 || (y === y1 && m <= m1)) {
+      const k = `${y}-${String(m).padStart(2, '0')}`;
+      if (M.sensor.months.includes(k)) { await table('n' + k.replace('-', '_'), `sensor/${k}.parquet`); ms.push(k); }
+      m++; if (m > 12) { m = 1; y++; }
+    }
+    if (!ms.length) return;
+    sql = `select h.block_id, sum(h.sen_cap)::double sc, sum(h.sen_min)::double sm, sum(h.paid_min)::double sp
+      from (${ms.map(k => `select * from n${k.replace('-', '_')}`).join(' union all ')}) h join dq q on q.d = h.d
+      where q.d between date '${r[0]}' and date '${r[1]}' and q.dow in (${dl})${F.inc ? '' : ' and q.ok'} and ${hourCond('h.hr', F.h)} group by all`;
+  } else {
+    await table('scube', 'sensor_cube.parquet');
+    sql = `select block_id, sum(sen_cap)::double sc, sum(sen_min)::double sm, sum(paid_min)::double sp from scube
+      where ym between date '${monthStart(r[0])}' and date '${monthStart(r[1])}' and dow in (${dl}) and ${hourCond('hr', F.h)} group by all`;
+  }
+  const by = new Map(rows.map(x => [x.block_id, x]));
+  for (const x of await q(sql)) { const o = by.get(x.block_id); if (o) Object.assign(o, x); else rows.push({ s: 0, o: 0, r: 0, ...x }); }
 }
 
 function metricVal(sum, nd, blk) {
@@ -141,6 +171,8 @@ function metricVal(sum, nd, blk) {
   if (S.metric === 'p') return sum.o >= 600 ? (sum.r / 100) / (sum.o / 60) : null;   // effective $/hr paid (needs 10+ paid hours)
   if (S.metric === 'd') return sum.s >= 20 ? sum.o / sum.s : null;                      // average paid stay, minutes
   if (S.metric === 't') return blk?.spaces ? sum.s / (blk.spaces * nd) : null;          // turnover: paid sessions per space per day
+  if (S.metric === 'n') return sum.sc >= 3600 ? sum.sm / sum.sc : null;                 // sensor occupancy (needs 60+ sensor space-hours)
+  if (S.metric === 'c') return sum.sm >= 3600 ? sum.sp / sum.sm : null;                 // paid minutes / occupied minutes, same zones and hours
   const sp = blk?.spaces;                                  // paid occupancy: paid minutes / (spaces x minutes in window)
   return sp ? sum.o / (sp * 60 * hoursIn() * nd) : null;
 }
@@ -460,9 +492,9 @@ const watched = new Set();
 function watchChart(el) { if (!watched.has(el)) { watched.add(el); chartRO.observe($(el)); } }
 
 function totals(win, filter) {
-  let s = 0, o = 0, r = 0;
-  for (const x of win.rows) { const b = BLOCKS[x.block_id]; if (!b || !filter(b)) continue; s += x.s; o += x.o; r += x.r; }
-  return { s, o, r };
+  let s = 0, o = 0, r = 0, sc = 0, sm = 0, sp = 0;
+  for (const x of win.rows) { const b = BLOCKS[x.block_id]; if (!b || !filter(b)) continue; s += x.s; o += x.o; r += x.r; sc += x.sc || 0; sm += x.sm || 0; sp += x.sp || 0; }
+  return { s, o, r, sc, sm, sp };
 }
 function scopeFilter() { return b => (S.scope === 'rb' ? b.rb : true) && (!S.area || b.area === S.area); }
 const scopeName = () => S.area || (S.scope === 'rb' ? 'RB corridor' : 'Arlington County');
@@ -473,6 +505,8 @@ function sumVal(t, nd, spaces) {
   if (S.metric === 'p') return t.o >= 600 ? (t.r / 100) / (t.o / 60) : null;
   if (S.metric === 'd') return t.s >= 20 ? t.o / t.s : null;
   if (S.metric === 't') return spaces ? t.s / (spaces * nd) : null;
+  if (S.metric === 'n') return t.sc >= 3600 ? t.sm / t.sc : null;
+  if (S.metric === 'c') return t.sm >= 3600 ? t.sp / t.sm : null;
   return spaces ? t.o / (spaces * 60 * hoursIn() * nd) : null;
 }
 function spacesOf(filter, r) {   // paid spaces on blocks that were metering during window r (first/last seen in the feed)
@@ -483,7 +517,7 @@ function paintSummary() {
   const { A, B, F } = LAST, f = scopeFilter();
   const ta = totals(A, f), tb = B ? totals(B, f) : null;
   const va = sumVal(ta, A.nd, spacesOf(f, F.a)), vb = B ? sumVal(tb, B.nd, spacesOf(f, F.b)) : null, ch = B && vb ? va / vb - 1 : null;
-  const label = { s: 'Sessions / day', r: 'Revenue / day', o: 'Paid occupancy', p: 'Effective $/hr paid', t: 'Turnover / space / day', d: 'Avg paid stay' }[S.metric];
+  const label = { s: 'Sessions / day', r: 'Revenue / day', o: 'Paid occupancy', p: 'Effective $/hr paid', t: 'Turnover / space / day', d: 'Avg paid stay', n: 'Sensor occupancy', c: 'Paid share of occupied time' }[S.metric];
   $('#kpis').innerHTML = `
     <div class="kpi"><div class="l">${label} · ${esc(scopeName())}</div><div class="v">${valText(va).replace('/day', '').replace(' per space', '')}</div><div class="s">${A.nd} clean days</div></div>
     <div class="kpi"><div class="l">${B ? (S.cmp === 'ly' ? 'YoY change' : 'Change vs comparison') : 'No comparison'}</div><div class="v ${cls(ch)}">${pct(ch)}</div><div class="s">${B ? 'was ' + valText(vb).replace('/day', '').replace(' per space', '') + (va != null && vb != null ? ' · ' + deltaText({ va, vb }) : '') : ''}</div></div>`
@@ -955,6 +989,11 @@ function readHash() {
     if (!mr || !mr.ok) mr = await fetch(DATA + 'manifest.json', { cache: 'no-cache' });
     if (!mr.ok) throw new Error(mr.status === 404 ? 'No data published yet. The first build is still running; check back after it finishes.' : `Data manifest failed (HTTP ${mr.status}).`);
     M = await mr.json();
+    if (!M.sensor) { $$('#metric button').filter(b => b.dataset.m === 'n' || b.dataset.m === 'c').forEach(b => b.remove()); if (S.metric === 'n' || S.metric === 'c') S.metric = 's'; }
+    const fx = (id, on, txt) => { const e = $(id); if (!e) return; if (!on) e.remove(); else if (txt) e.querySelector('.dyn').textContent = txt; };
+    fx('#methsen', M.sensor, M.sensor ? ` Sensor data on this site: ${M.sensor.first} to ${M.sensor.through}, ${M.sensor.blocks} blocks.` : '');
+    const J = M.adjusted;
+    fx('#methadj', J, J ? ` Totals for ${J.from} to ${J.to}: ${J.a_rows_changed.toLocaleString()} of ${J.a_rows.toLocaleString()} app sessions re-timed, taking paid app time from ${Math.round(J.a_min_before / 60).toLocaleString()} to ${Math.round(J.a_min_after / 60).toLocaleString()} hours; ${(J.a_rows - J.a_rows_priced).toLocaleString()} sessions sit where the app price was not clear and stay as recorded; ${J.b_free_dropped.toLocaleString()} fee-only sessions dropped and $${Math.round(J.b_fee_cents / 100).toLocaleString()} of app fees removed.` : '');
     $$('.y0').forEach(e => e.textContent = M.first_day.slice(0, 4));
     $('#meta').textContent = `data through ${M.data_through} · ${M.counts.blocks} blocks · built ${M.built.slice(0, 10)}`;
     const gj = async k => M.files[k] ? (await fetch(DATA + M.files[k])).json() : null;

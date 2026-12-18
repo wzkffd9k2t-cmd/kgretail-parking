@@ -45,6 +45,25 @@ cd pipelines/parking/work/out && for f in $(find . -type f | sed 's|^\./||'); do
 cd ../../../.. && npx wrangler dev     # open http://localhost:8787/rb-parking/
 ```
 
+## Data repairs and sensors (test site first)
+
+The test site (`/rb-parking/test/`, `serve/manifest-test.json`) is built with two things the live site does not have yet:
+
+- **App end times, 2024 to January 2026.** The county feed wrote the end of a ParkMobile session as start + amount /
+  the feed's base rate for the zone, so paid time is wrong wherever the app charged a different price. `appfix.py`
+  estimates the app's price from the app's own amounts and re-times those rows; it also removes the transaction fee and
+  the fee-only sessions the feed carried from Dec 10 2025 to Jan 21 2026. The as-recorded intermediates are kept; the
+  repaired ones sit beside them in `agg/*_adj`. Method, tests and limits are in the docstring of `appfix.py`.
+- **County parking sensors.** `sensors.py` reads Arlington's Performance Parking History (hourly occupancy by curb
+  zone, from Dec 31 2023) and puts occupied time next to paid time for the same zones and hours.
+
+`ADJUST_LIVE` and `SENSORS_LIVE` in `config.py` are off. Turn them on only when the test site has been approved.
+
+## License
+
+Code: MIT, see `LICENSE`. The data is Arlington County's open data (and WMATA's and VDOT's for the context layers);
+this license covers the code only. Third-party libraries keep their own licenses.
+
 ## Notes
 
 - Public: the Worker answers only paths under `/rb-parking`. Every page view and data range request counts against the

@@ -27,8 +27,13 @@ import extra
 import geo
 
 
-def _files(sub):
-    return sorted(glob.glob(os.path.join(C.AGG, sub, '*.parquet')))
+def _files(sub, adjusted=False):
+    """Per-month intermediates of one kind. adjusted: a month that has a repaired file (agg/<sub>_adj, see appfix.py)
+    uses it in place of the as-recorded one."""
+    fs = sorted(glob.glob(os.path.join(C.AGG, sub, '*.parquet')))
+    if adjusted:
+        fs = [a if os.path.exists(a) else f for f in fs for a in [os.path.join(C.AGG, sub + '_adj', os.path.basename(f))]]
+    return fs
 
 
 def _hash_name(path, out):
@@ -41,7 +46,9 @@ def _hash_name(path, out):
     return os.path.relpath(new, out).replace(os.sep, '/')
 
 
-def build(first_day=None, out_dir=None):
+def build(first_day=None, out_dir=None, adjusted=False, sensors=False):
+    """adjusted: use the repaired app rows where they exist. sensors: add the county sensor files. Both off = the
+    build the live site has always had, byte for byte."""
     first_day = first_day or C.FIRST_DAY
     out_dir = out_dir or C.OUT
     stage = out_dir + '.tmp'
@@ -51,7 +58,7 @@ def build(first_day=None, out_dir=None):
     first = first_day.isoformat()
 
     # ---------- day quality
-    con.execute(f"create table dc as select * from read_parquet({_files('daycounts')}) where d >= '{first}'")
+    con.execute(f"create table dc as select * from read_parquet({_files('daycounts', adjusted)}) where d >= '{first}'")
     # data_through = the last day every MAJOR source has reached. The county loads ParkMobile and meter (Cale) rows on
     # different schedules (Dec 15 2026: ParkMobile through Dec 13, Cale through Dec 6); publishing past the slower one
     # would show a fake ~25% drop. Major = at least 5% of rows in the 60 days before the newest row (excludes the
@@ -108,7 +115,7 @@ def build(first_day=None, out_dir=None):
     # ---------- hourly (re-aggregate: a session spilling past midnight on the last day lands in the next month's file)
     con.execute(f"""create view h as select block_id, d, hr, sum(sessions)::uinteger as sessions,
                     sum(occ_min)::uinteger as occ_min, sum(rev_c)::uinteger as rev_c
-                    from read_parquet({_files('hourly')}) where d >= '{first}' and d <= '{through}' group by all""")
+                    from read_parquet({_files('hourly', adjusted)}) where d >= '{first}' and d <= '{through}' group by all""")
     con.execute('create table hh as select * from h')
     years = [y for (y,) in con.execute('select distinct year(d) from hh order by 1').fetchall()]
     hmonths = [m for (m,) in con.execute("select distinct strftime(d, '%Y-%m') from hh order by 1").fetchall()]
@@ -125,6 +132,24 @@ def build(first_day=None, out_dir=None):
     con.execute(f"copy (select * from cube order by block_id, ym, dow, hr) to '{stage}/cube.parquet' (format parquet, compression zstd, row_group_size 100000)")
     con.execute(f"""copy (select block_id, ym, sum(sessions)::uinteger as sessions, sum(occ_min)::uinteger as occ_min, sum(rev_c)::uinteger as rev_c
                     from cube group by all order by 1, 2) to '{stage}/block_month.parquet' (format parquet, compression zstd)""")
+
+    # ---------- county sensors (test build): occupied space-minutes next to paid minutes for the same zones and hours
+    sen = None
+    sfiles = [f for f in _files('sensor') if os.path.basename(f)[:7] >= first[:7]] if sensors else []
+    if sfiles:
+        os.makedirs(os.path.join(stage, 'sensor'))
+        cols = 'sum(sen_cap)::uinteger as sen_cap, sum(sen_min)::uinteger as sen_min, sum(sen_n)::uinteger as sen_n, sum(paid_min)::uinteger as paid_min, sum(paid_n)::uinteger as paid_n'
+        con.execute(f"""create table sen as select block_id, d, hr, {cols} from read_parquet({sfiles})
+                        where d >= '{first}' and d <= '{through}' group by all""")
+        smonths = [m for (m,) in con.execute("select distinct strftime(d, '%Y-%m') from sen order by 1").fetchall()]
+        for ym in smonths:
+            con.execute(f"""copy (select * from sen where strftime(d, '%Y-%m') = '{ym}' order by d, block_id, hr)
+                            to '{stage}/sensor/{ym}.parquet' (format parquet, compression zstd)""")
+        con.execute(f"""copy (select block_id, date_trunc('month', d)::date as ym, isodow(d)::utinyint as dow, hr, {cols}
+                        from sen join dq using (d) where dq.ok group by all order by 1, 2, 3, 4)
+                        to '{stage}/sensor_cube.parquet' (format parquet, compression zstd, row_group_size 100000)""")
+        s0, s1, nb = con.execute('select min(d), max(d), count(distinct block_id) from sen').fetchone()
+        sen = {'first': str(s0), 'through': str(s1), 'months': smonths, 'blocks': nb}
 
     # ---------- blocks
     # only months inside this build's window, so a 2017+ build never picks up blocks seen only before 2017
@@ -186,6 +211,13 @@ def build(first_day=None, out_dir=None):
                 'first_day': first, 'years': years, 'hourly_months': hmonths, 'rb_areas': C.RB_AREAS, 'files': out, 'counts': counts,
                 'sizes': {k: os.path.getsize(os.path.join(out_dir, v)) for k, v in out.items()}, 'geo_match': geo_match,
                 'traffic_segments': n_traffic}
+    if sen:
+        manifest['sensor'] = sen
+    afiles = _files('adjstats') if adjusted else []
+    if afiles:                                     # what the app-row repair changed, for the methodology panel
+        keys = ['app_rows', 'a_rows', 'a_rows_priced', 'a_rows_changed', 'a_min_before', 'a_min_after', 'b_free_dropped', 'b_free_min', 'b_fee_rows', 'b_fee_cents']
+        r = con.execute(f"select min(ym), max(ym), count(*), {', '.join(f'sum({k})::bigint' for k in keys)} from read_parquet({afiles})").fetchone()
+        manifest['adjusted'] = dict(zip(['from', 'to', 'months'] + keys, r))
     json.dump(manifest, open(os.path.join(out_dir, 'manifest.json'), 'w'), indent=1)
     print(json.dumps({'data_through': manifest['data_through'], 'counts': counts}, default=str))
     return manifest

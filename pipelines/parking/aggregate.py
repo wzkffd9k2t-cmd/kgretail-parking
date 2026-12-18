@@ -20,6 +20,7 @@ import sys
 
 import duckdb
 
+import appfix
 import config as C
 
 
@@ -53,6 +54,7 @@ select
   cast(replace(startDtm, 'Z', '') as timestamp) as s,
   least(cast(replace(endDtm, 'Z', '') as timestamp),
         cast(replace(startDtm, 'Z', '') as timestamp) + interval {cap} minute) as e,
+  cast(replace(endDtm, 'Z', '') as timestamp) as e_raw,
   round(coalesce(try_cast(transactionAmt as double), 0) * 100)::integer as amt_c,
   metroAreaName as area,
   try_cast(latitudeCrd as double) as lat, try_cast(longitudeCrd as double) as lon,
@@ -125,6 +127,50 @@ def aggregate_month(ym):
     ) to '{os.path.join(C.AGG, 'blockstats', ym + '.parquet')}' (format parquet, compression zstd)""")
     n = con.execute('select count(*) from tx_m').fetchone()[0]
     print(ym, 'rows', n, flush=True)
+    # zone-hour paid time for the sensor comparison. Months inside the app-repair window get theirs from adjust_only.
+    if ym >= C.SENSOR_FIRST_MONTH and not (C.ADJ_FIRST_MONTH <= ym <= C.ADJ_LAST_MONTH):
+        appfix.zone_hour(con, ym, 'tx_m')
+
+
+def month_shift(ym, k):
+    y, m = int(ym[:4]), int(ym[5:7]) + k
+    y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+    return f'{y:04d}-{m:02d}'
+
+
+def zone_only(ym):
+    """Zone-hour paid time for one month of stored raw days, nothing else (months outside the app-repair window)."""
+    files = sorted(glob.glob(os.path.join(C.RAW, ym, '*.parquet')))
+    if not files:
+        print(ym, 'no raw files'); return
+    con = duckdb.connect()
+    con.execute(CLEAN.format(files=files, cap=C.MAX_SESSION_MIN))
+    con.execute("create temp table tx_m as select * from tx")
+    con.execute('create temp table reg(block_key varchar, block_id usmallint)')
+    con.executemany('insert into reg values (?, ?)', list(load_registry().items()))
+    appfix.zone_hour(con, ym, 'tx_m')
+    print(ym, 'zone-hour written', flush=True)
+
+
+def adjust_only(ym):
+    """Repaired app rows for one month -> agg/hourly_adj, agg/daycounts_adj, agg/adjstats (see appfix.py). The as-recorded
+    intermediates are not touched. Prices are estimated from this month plus the month before and after it, so those
+    raw months should be on disk too (run.py reagg fetches them); a missing neighbour only means fewer rows to learn from."""
+    files = sorted(glob.glob(os.path.join(C.RAW, ym, '*.parquet')))
+    if not files:
+        print(ym, 'no raw files'); return
+    near = [f for k in (-1, 1) for f in sorted(glob.glob(os.path.join(C.RAW, month_shift(ym, k), '*.parquet')))]
+    con = duckdb.connect()
+    con.execute(CLEAN.format(files=files + near, cap=C.MAX_SESSION_MIN))
+    con.execute("create temp table tx_est as select * from tx")
+    con.execute(CLEAN.format(files=files, cap=C.MAX_SESSION_MIN))
+    con.execute("create temp table tx_m as select * from tx")
+    con.execute('create temp table reg(block_key varchar, block_id usmallint)')
+    con.executemany('insert into reg values (?, ?)', list(load_registry().items()))
+    con.execute('create temp table pulled(d date)')
+    con.executemany('insert into pulled values (?)', [(os.path.basename(f)[:10],) for f in files])
+    print(ym, 'estimating from', len(files) + len(near), 'raw days', flush=True)
+    appfix.adjust_month(con, ym, est='tx_est')
 
 
 if __name__ == '__main__':

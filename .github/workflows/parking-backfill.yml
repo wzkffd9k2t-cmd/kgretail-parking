@@ -1,11 +1,16 @@
-# One-time (or re-run) history load: pull + aggregate a span of months, push raw/ and agg/ to R2.
-# Run it from the Actions tab once per year (2017 .. 2026). ~3 API calls/sec; a year is roughly 365-730 calls.
-# It does not publish; run "Parking refresh" after the last year finishes.
+# Manual history jobs. Pick a mode:
+#   backfill   pull + aggregate a span of months from the county API, push raw/ and agg/ to R2 (one year per run is plenty)
+#   reagg      from the raw days already in R2: repaired app rows (agg/*_adj) and zone-hour paid time for FROM..TO
+#   sensors    pull the county sensor files, aggregate to blocks
+#   testbuild  rebuild and publish the TEST site data only (serve/manifest-test.json)
+#   repair     reagg + sensors + testbuild in one run
+# None of these publish the live data; "Parking refresh" does that.
 name: Parking backfill
 
 on:
   workflow_dispatch:
     inputs:
+      mode: { description: 'backfill | reagg | sensors | testbuild | repair', required: true, default: 'backfill' }
       from: { description: 'First month (YYYY-MM)', required: true, default: '2017-01' }
       to:   { description: 'Last month (YYYY-MM)',  required: true, default: '2017-12' }
 
@@ -29,15 +34,17 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install -r pipelines/parking/requirements.txt
-      - name: Backfill
+      - name: Run
         working-directory: pipelines/parking
-        run: python run.py backfill ${{ inputs.from }} ${{ inputs.to }}
+        env:
+          MAX_LAG_DAYS: '21'
+        run: python run.py ${{ inputs.mode }} ${{ inputs.from }} ${{ inputs.to }}
       - name: Commit block registry (new blocks get permanent IDs)
         run: |
           git config user.name "parking-pipeline"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pipelines/parking/blocks_registry.csv
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Parking block registry: backfill ${{ inputs.from }}..${{ inputs.to }}"
+          git commit -m "Parking block registry: ${{ inputs.mode }} ${{ inputs.from }}..${{ inputs.to }}"
           for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 10; done
           exit 1
