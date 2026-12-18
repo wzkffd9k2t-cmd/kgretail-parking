@@ -211,7 +211,7 @@ async function run() {
 }
 
 // ---------------------------------------------------------------- map
-const RAMP = ['#3a2a14', '#7a4a10', '#c26f0c', '#F7931A', '#ffd08a'];
+const RAMP = ['#303E66', '#48597C', '#69738A', '#908A87', '#BD9F6B', '#E9B64F', '#FFE78B'];   // same 7 classes as the hex grid
 function rampColor(t) { const i = Math.min(RAMP.length - 1, Math.max(0, Math.floor(t * RAMP.length))); return RAMP[i]; }
 function divColor(c) {
   if (c == null) return '#555a63';
