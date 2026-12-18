@@ -808,6 +808,11 @@ function syncControls() {
   press('#hrp button', b => b.dataset.h === S.h.join(','));
   $('#h0').value = S.h[0]; $('#h1').value = S.h[1];
   press('#metric button', b => b.dataset.m === S.metric);
+  if (M?.sensor) {                                       // say where sensor data stops, and flag a window outside it
+    const out = S.a[0] > M.sensor.through || S.a[1] < M.sensor.first;
+    $('#sennote').hidden = !sensorMetric();
+    $('#sennote').innerHTML = `Sensor data: ${M.sensor.first} to ${M.sensor.through}.` + (out ? ' <span style="color:#F7931A">Your period is outside it, so the map is empty.</span>' : '');
+  }
   press('#scope button', b => b.dataset.s === S.scope);
   press('#modes button', b => b.dataset.v === S.mode);
   $('#modes button[data-v=net]').textContent = S.cmp === 'ly' ? 'YoY' : 'Change';
@@ -858,7 +863,15 @@ function wire() {
   $$('#dowp button').forEach(b => b.onclick = () => { S.dows = new Set([...b.dataset.d].map(Number)); syncControls(); run(); });
   $$('#hrp button').forEach(b => b.onclick = () => { S.h = b.dataset.h.split(',').map(Number); syncControls(); run(); });
   $('#h0').onchange = $('#h1').onchange = () => { const h0 = +$('#h0').value, h1 = +$('#h1').value; S.h = [h0, h1 === h0 ? h0 + 1 : h1 % 24 === h0 ? 24 : h1]; syncControls(); run(); };
-  $$('#metric button').forEach(b => b.onclick = () => { S.metric = b.dataset.m; syncControls(); run(); });
+  $$('#metric button').forEach(b => b.onclick = () => {
+    S.metric = b.dataset.m;
+    // sensor metrics: if the period starts after the county sensor feed ends, jump to the last 13 weeks it covers
+    if (sensorMetric() && S.a[0] > M.sensor.through) {
+      S.a = [addDays(M.sensor.through, -90), M.sensor.through]; S.b = compareRange(S.a);
+      press('#presets button', () => false); clampRanges();
+    }
+    syncControls(); run();
+  });
   $$('#scope button').forEach(b => b.onclick = () => { S.scope = b.dataset.s; syncControls(); run(); });
   $$('#modes button').forEach(b => b.onclick = () => { S.mode = b.dataset.v; syncControls(); paintMap(); writeHash(); });
   $$('#view button[data-w]').forEach(b => b.onclick = () => { S.view = b.dataset.w; syncControls(); paintMap(); writeHash(); });
