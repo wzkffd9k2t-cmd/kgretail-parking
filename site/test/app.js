@@ -278,6 +278,17 @@ function initMap() {
       paint: { 'heatmap-weight': ['get', 'w'], 'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 12, 18, 16, 50],
                'heatmap-intensity': 1.1, 'heatmap-opacity': 0.85,
                'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(0,0,0,0)', 0.2, '#3a2a14', 0.45, '#c26f0c', 0.7, '#F7931A', 1, '#fff1d6'] } });
+    // Heat = fixed hex grid (same cells at every zoom and period), colored in 7 classes low to high
+    map.addSource('hex', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'hex-fill', type: 'fill', source: 'hex', layout: { visibility: 'none' },
+      paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.78 } });
+    map.addLayer({ id: 'hex-line', type: 'line', source: 'hex', layout: { visibility: 'none' },
+      paint: { 'line-color': '#0E0F11', 'line-width': 0.8, 'line-opacity': 0.9 } });
+    map.on('mousemove', 'hex-fill', e => {
+      const p = e.features[0].properties; map.getCanvas().style.cursor = 'pointer';
+      popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.vt)}</b><br><span style="color:#8B8F97">${esc(p.how)} · ${p.n} block${p.n === 1 ? '' : 's'}</span>`).addTo(map);
+    });
+    map.on('mouseleave', 'hex-fill', () => { map.getCanvas().style.cursor = ''; popup.remove(); });
     map.addLayer({ id: 'dots', type: 'circle', source: 'blocks',
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.55], 15, ['get', 'r'], 18, ['*', ['get', 'r'], 1.8]],
                'circle-color': ['get', 'c'], 'circle-opacity': ['get', 'op'],
@@ -409,6 +420,42 @@ function turnOf(o) {
   const sp = o.blk.spaces || 0;
   return sp >= 3 && o.sa.s >= MIN_SESS && LAST?.A?.nd ? o.sa.s / LAST.A.nd / sp : null;
 }
+// fixed hex grid: pointy-top hexes, HEX_R meters center to corner, anchored at a fixed origin so cells never move
+const HEX_R = 130, HEX_LAT0 = 38.88, HEX_PAL = ['#303E66', '#48597C', '#69738A', '#908A87', '#BD9F6B', '#E9B64F', '#FFE78B'];
+const HEX_MX = 111320 * Math.cos(HEX_LAT0 * Math.PI / 180), HEX_MY = 110574;
+function hexOf(lon, lat) {
+  const x = (lon + 77.1) * HEX_MX, y = (lat - HEX_LAT0) * HEX_MY;
+  let q = (Math.sqrt(3) / 3 * x - y / 3) / HEX_R, r = (2 / 3 * y) / HEX_R, cz = -q - r;
+  let rq = Math.round(q), rr = Math.round(r), rz = Math.round(cz);
+  const dq = Math.abs(rq - q), dr = Math.abs(rr - r), dz = Math.abs(rz - cz);
+  if (dq > dr && dq > dz) rq = -rr - rz; else if (dr > dz) rr = -rq - rz;
+  return [rq, rr];
+}
+function hexPoly(q, r) {
+  const cx = HEX_R * Math.sqrt(3) * (q + r / 2), cy = HEX_R * 1.5 * r, ring = [];
+  for (let i = 0; i <= 6; i++) {
+    const a = Math.PI / 180 * (60 * (i % 6) - 30);
+    ring.push([(cx + HEX_R * Math.cos(a)) / HEX_MX - 77.1, (cy + HEX_R * Math.sin(a)) / HEX_MY + HEX_LAT0]);
+  }
+  return { type: 'Polygon', coordinates: [ring] };
+}
+// sessions and revenue add up across blocks in a cell; rates (occupancy, price, turnover, stay, sensors) are a plain average of its blocks
+const hexAdds = () => S.metric === 's' || S.metric === 'r';
+function hexCells(out) {
+  const cells = new Map();
+  for (const o of out) {
+    if (o.va == null || !o.blk || o.blk.lon == null) continue;
+    if (S.area && o.blk.area !== S.area) continue;
+    const [q, r] = hexOf(o.blk.lon, o.blk.lat), k = q + ',' + r;
+    const c = cells.get(k) || { q, r, sum: 0, n: 0 }; c.sum += o.va; c.n++; cells.set(k, c);
+  }
+  const list = [...cells.values()].map(c => ({ ...c, v: hexAdds() ? c.sum : c.sum / c.n }));
+  const vmax = Math.max(1e-9, ...list.map(c => c.v));
+  return { vmax, feats: list.map(c => {
+    const t = Math.sqrt(Math.max(0, c.v) / vmax), cls = Math.min(6, Math.floor(t * 7));
+    return { type: 'Feature', geometry: hexPoly(c.q, c.r), properties: { c: HEX_PAL[cls], n: c.n, vt: valText(c.v), how: hexAdds() ? 'total of blocks' : 'average of blocks' } };
+  }) };
+}
 function paintMap() {
   paintMetro();
   const out = LAST.out, vmax = Math.max(1e-9, ...out.map(o => o.va || 0));
@@ -448,7 +495,10 @@ function paintMap() {
   map.getSource('blocks').setData({ type: 'FeatureCollection', features: S.mode === 'heat' ? heat : dots });
   map.setFilter('area-hi', ['==', ['get', 'name'], S.area || '']);
   map.setPaintProperty('area-fill', 'fill-opacity', ['case', ['==', ['get', 'name'], S.area || ''], 0.07, 0]);
-  map.setLayoutProperty('heat', 'visibility', S.mode === 'heat' ? 'visible' : 'none');
+  map.setLayoutProperty('heat', 'visibility', 'none');
+  const HX = S.mode === 'heat' ? hexCells(out) : { feats: [], vmax: 0 };
+  map.getSource('hex').setData({ type: 'FeatureCollection', features: HX.feats });
+  for (const l of ['hex-fill', 'hex-line']) map.setLayoutProperty(l, 'visibility', S.mode === 'heat' ? 'visible' : 'none');
   map.setLayoutProperty('dots', 'visibility', S.mode === 'heat' ? 'none' : 'visible');
   const lg = $('#legend');
   if (turn) {
@@ -462,6 +512,10 @@ function paintMap() {
       <div class="bar" style="background:linear-gradient(90deg,#F0616D,#7a3a45,#555a63,#2d6b55,#3DDC97)"></div>
       <div class="ends"><span>-25%</span><span>0</span><span>+25%</span></div><div class="note">${S.view === 'blocks' ? 'Line width' : 'Circle size'} = period value.</div>
       <div class="note"><span class="up">${up} gaining</span> · <span class="down">${dn} losing</span>${S.b ? '' : ' · pick a Compare to'}</div>`;
+  } else if (S.mode === 'heat') {
+    lg.innerHTML = `<div>Hex grid (${Math.round(HEX_R * Math.sqrt(3))} m across): ${METRIC_NAME[S.metric]}, ${hexAdds() ? 'total' : 'average'} of blocks in each cell</div>
+      <div class="bar" style="background:linear-gradient(90deg,${HEX_PAL.join(',')})"></div>
+      <div class="ends"><span>low</span><span>${valText(HX.vmax)}</span></div>`;
   } else {
     lg.innerHTML = `<div>${S.mode === 'heat' ? 'Heat' : S.view === 'blocks' ? 'Block color and width' : 'Circle size and color'}: ${METRIC_NAME[S.metric]}</div>
       <div class="bar" style="background:linear-gradient(90deg,${RAMP.join(',')})"></div>
