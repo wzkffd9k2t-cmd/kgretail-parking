@@ -106,6 +106,8 @@ tr.clk{cursor:pointer}tr.clk:hover td{background:var(--s2)}
 #layers button{background:none;border:0;padding:7px 12px;cursor:pointer;color:var(--mut);font-weight:600;font-size:12px}
 #layers button+button{border-left:1px solid var(--rule)}
 #layers button[aria-pressed=true]{background:#1d3550;color:#A9CFFF}
+#layers button::before{content:"\25CB  ";font-size:11px}
+#layers button[aria-pressed=true]::before{content:"\25CF  "}
 .testtag{font:600 10px var(--mono);color:var(--bg);background:var(--up);border-radius:4px;padding:2px 6px}
 tr.on td{background:#2a1d0c}
 .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:middle}
@@ -263,7 +265,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <div id="map">
   <div id="modes"><button data-v="volume">Volume</button><button data-v="net">Net</button><button data-v="gain">Gaining</button><button data-v="loss">Losing</button><button data-v="heat">Heat</button><button data-v="turn" title="Paid cars per space per day: who turns most">Turnover</button></div>
   <div id="view"><button data-w="dots">Dots</button><button data-w="blocks">Blocks</button></div>
-  <div id="layers"><button data-l="metro" class="lt" title="WMATA station exits per day">Metro</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
+  <div id="layers"><button data-l="metro" class="lt" title="Show or hide Metro station rings and names (WMATA exits per day)">Metro rings</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
   <div id="legend"></div>
   <div id="busy">starting</div>
   <div id="playbadge" hidden></div>

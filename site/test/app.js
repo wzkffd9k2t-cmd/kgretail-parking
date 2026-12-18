@@ -397,7 +397,8 @@ function paintMetro() {
       span: m?.d0 ? `from ${m.d0}` : 'from Jan 2023' } });
   }
   map.getSource('metro').setData({ type: 'FeatureCollection', features: feats });
-  for (const l of ['metro-circ', 'metro-val']) map.setLayoutProperty(l, 'visibility', S.metro ? 'visible' : 'none');
+  // the Metro toggle hides every Metro mark: our station rings + names and the basemap's other Arlington stops
+  for (const l of ['metro-circ', 'metro-val', 'metro-dot', 'metro-name']) if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', S.metro ? 'visible' : 'none');
   for (const l of ['traffic-line', 'traffic-lbl']) map.setLayoutProperty(l, 'visibility', S.traffic ? 'visible' : 'none');
 }
 
