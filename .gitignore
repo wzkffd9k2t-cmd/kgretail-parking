@@ -2,3 +2,4 @@ node_modules/
 .wrangler/
 pipelines/parking/work/
 __pycache__/
+.claude/settings.local.json
