@@ -140,6 +140,9 @@ async function windowAgg(r, eng, extraGroup = '', F = snap()) {
 // County sensor sums for the same window, only when a sensor metric is selected (test data carries them from Dec 31 2023):
 // sc = space-minutes the sensors covered, sm = space-minutes occupied, sp = paid minutes in the same zones and hours.
 const sensorMetric = () => (S.metric === 'n' || S.metric === 'c') && !!M.sensor;
+// Gap note while the county's public sensor file trails the parking data by more than 3 weeks. Clears itself once the county backfills.
+const sensorGap = () => M.sensor && addDays(M.sensor.through, 21) < M.data_through
+  ? `The county's public sensor file stops at ${M.sensor.through}. The county says the sensors still work and it is fixing the feed. Missing days are missing data, not empty spaces.` : '';
 async function addSensors(rows, r, eng, F) {
   if (!sensorMetric()) return;
   const dl = dowList(F.dows); let sql;
@@ -669,6 +672,7 @@ function exportCsv() {
   const head = [`# RB Corridor Parking Explorer export, ${location.href}`,
     `# period ${F.a.join(' to ')} (${A.nd} clean days)${B ? `, comparison ${F.b.join(' to ')} (${B.nd} clean days)` : ''}; days ${[...F.dows].sort().map(d => DOWN[d]).join(' ')}; hours ${F.h.join('-')}; scope ${scopeName()}`,
     '# per clean day; source Arlington County ParkingMeter/ParkingTransactions (paid sessions, not unique vehicles or visitors)'];
+  if (sensorMetric()) head.push(`# sensor data ${M.sensor.first} to ${M.sensor.through}. ${sensorGap()}`);
   const esc2 = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
   const csv = head.join('\n') + '\n' + [cols, ...rows].map(r => r.map(esc2).join(',')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
@@ -865,7 +869,9 @@ function syncControls() {
   if (M?.sensor) {                                       // say where sensor data stops, and flag a window outside it
     const out = S.a[0] > M.sensor.through || S.a[1] < M.sensor.first;
     $('#sennote').hidden = !sensorMetric();
-    $('#sennote').innerHTML = `Sensor data: ${M.sensor.first} to ${M.sensor.through}.` + (out ? ' <span style="color:#F7931A">Your period is outside it, so the map is empty.</span>' : '');
+    $('#sennote').innerHTML = `Sensor data: ${M.sensor.first} to ${M.sensor.through}.` + (out ? ' <span style="color:#F7931A">Your period is outside it, so the map is empty.</span>'
+      : S.a[1] > M.sensor.through ? ` <span style="color:#F7931A">Your period runs past it: sensor figures use days through ${M.sensor.through} only.</span>` : '')
+      + (sensorGap() ? ' ' + sensorGap() : '');
   }
   press('#scope button', b => b.dataset.s === S.scope);
   press('#modes button', b => b.dataset.v === S.mode);
@@ -1059,7 +1065,7 @@ function readHash() {
     M = await mr.json();
     if (!M.sensor) { $$('#metric button').filter(b => b.dataset.m === 'n' || b.dataset.m === 'c').forEach(b => b.remove()); if (S.metric === 'n' || S.metric === 'c') S.metric = 's'; }
     const fx = (id, on, txt) => { const e = $(id); if (!e) return; if (!on) e.remove(); else if (txt) e.querySelector('.dyn').textContent = txt; };
-    fx('#methsen', M.sensor, M.sensor ? ` Sensor data on this site: ${M.sensor.first} to ${M.sensor.through}, ${M.sensor.blocks} blocks.` : '');
+    fx('#methsen', M.sensor, M.sensor ? ` Sensor data on this site: ${M.sensor.first} to ${M.sensor.through}, ${M.sensor.blocks} blocks. ${sensorGap()}` : '');
     const J = M.adjusted;
     fx('#methadj', J, J ? ` Totals for ${J.from} to ${J.to}: ${J.a_rows_changed.toLocaleString()} of ${J.a_rows.toLocaleString()} app sessions re-timed, taking paid app time from ${Math.round(J.a_min_before / 60).toLocaleString()} to ${Math.round(J.a_min_after / 60).toLocaleString()} hours; ${(J.a_rows - J.a_rows_priced).toLocaleString()} sessions sit where the app price was not clear and stay as recorded; ${J.b_free_dropped.toLocaleString()} fee-only sessions dropped and $${Math.round(J.b_fee_cents / 100).toLocaleString()} of app fees removed.` : '');
     $$('.y0').forEach(e => e.textContent = M.first_day.slice(0, 4));
