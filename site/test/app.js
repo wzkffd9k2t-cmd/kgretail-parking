@@ -140,6 +140,9 @@ async function windowAgg(r, eng, extraGroup = '', F = snap()) {
 // County sensor sums for the same window, only when a sensor metric is selected (test data carries them from Dec 31 2023):
 // sc = space-minutes the sensors covered, sm = space-minutes occupied, sp = paid minutes in the same zones and hours.
 const sensorMetric = () => (S.metric === 'n' || S.metric === 'c') && !!M.sensor;
+// Gap note while the county's public sensor file trails the parking data by more than 3 weeks. Clears itself once the county backfills.
+const sensorGap = () => M.sensor && addDays(M.sensor.through, 21) < M.data_through
+  ? `The county's public sensor file stops at ${M.sensor.through}. The county says the sensors still work and it is fixing the feed. Missing days are missing data, not empty spaces.` : '';
 async function addSensors(rows, r, eng, F) {
   if (!sensorMetric()) return;
   const dl = dowList(F.dows); let sql;
@@ -211,7 +214,7 @@ async function run() {
 }
 
 // ---------------------------------------------------------------- map
-const RAMP = ['#3a2a14', '#7a4a10', '#c26f0c', '#F7931A', '#ffd08a'];
+const RAMP = ['#303E66', '#48597C', '#69738A', '#908A87', '#BD9F6B', '#E9B64F', '#FFE78B'];   // same 7 classes as the hex grid
 function rampColor(t) { const i = Math.min(RAMP.length - 1, Math.max(0, Math.floor(t * RAMP.length))); return RAMP[i]; }
 function divColor(c) {
   if (c == null) return '#555a63';
@@ -278,6 +281,17 @@ function initMap() {
       paint: { 'heatmap-weight': ['get', 'w'], 'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 12, 18, 16, 50],
                'heatmap-intensity': 1.1, 'heatmap-opacity': 0.85,
                'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(0,0,0,0)', 0.2, '#3a2a14', 0.45, '#c26f0c', 0.7, '#F7931A', 1, '#fff1d6'] } });
+    // Heat = fixed hex grid (same cells at every zoom and period), colored in 7 classes low to high
+    map.addSource('hex', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'hex-fill', type: 'fill', source: 'hex', layout: { visibility: 'none' },
+      paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.78 } });
+    map.addLayer({ id: 'hex-line', type: 'line', source: 'hex', layout: { visibility: 'none' },
+      paint: { 'line-color': '#0E0F11', 'line-width': 0.8, 'line-opacity': 0.9 } });
+    map.on('mousemove', 'hex-fill', e => {
+      const p = e.features[0].properties; map.getCanvas().style.cursor = 'pointer';
+      popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.vt)}</b><br><span style="color:#8B8F97">${esc(p.how)} · ${p.n} block${p.n === 1 ? '' : 's'}</span>`).addTo(map);
+    });
+    map.on('mouseleave', 'hex-fill', () => { map.getCanvas().style.cursor = ''; popup.remove(); });
     map.addLayer({ id: 'dots', type: 'circle', source: 'blocks',
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['*', ['get', 'r'], 0.55], 15, ['get', 'r'], 18, ['*', ['get', 'r'], 1.8]],
                'circle-color': ['get', 'c'], 'circle-opacity': ['get', 'op'],
@@ -397,7 +411,8 @@ function paintMetro() {
       span: m?.d0 ? `from ${m.d0}` : 'from Jan 2023' } });
   }
   map.getSource('metro').setData({ type: 'FeatureCollection', features: feats });
-  for (const l of ['metro-circ', 'metro-val']) map.setLayoutProperty(l, 'visibility', S.metro ? 'visible' : 'none');
+  // the Metro toggle hides every Metro mark: our station rings + names and the basemap's other Arlington stops
+  for (const l of ['metro-circ', 'metro-val', 'metro-dot', 'metro-name']) if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', S.metro ? 'visible' : 'none');
   for (const l of ['traffic-line', 'traffic-lbl']) map.setLayoutProperty(l, 'visibility', S.traffic ? 'visible' : 'none');
 }
 
@@ -407,6 +422,42 @@ const TURN_MAX = 7;
 function turnOf(o) {
   const sp = o.blk.spaces || 0;
   return sp >= 3 && o.sa.s >= MIN_SESS && LAST?.A?.nd ? o.sa.s / LAST.A.nd / sp : null;
+}
+// fixed hex grid: pointy-top hexes, HEX_R meters center to corner, anchored at a fixed origin so cells never move
+const HEX_R = 130, HEX_LAT0 = 38.88, HEX_PAL = ['#303E66', '#48597C', '#69738A', '#908A87', '#BD9F6B', '#E9B64F', '#FFE78B'];
+const HEX_MX = 111320 * Math.cos(HEX_LAT0 * Math.PI / 180), HEX_MY = 110574;
+function hexOf(lon, lat) {
+  const x = (lon + 77.1) * HEX_MX, y = (lat - HEX_LAT0) * HEX_MY;
+  let q = (Math.sqrt(3) / 3 * x - y / 3) / HEX_R, r = (2 / 3 * y) / HEX_R, cz = -q - r;
+  let rq = Math.round(q), rr = Math.round(r), rz = Math.round(cz);
+  const dq = Math.abs(rq - q), dr = Math.abs(rr - r), dz = Math.abs(rz - cz);
+  if (dq > dr && dq > dz) rq = -rr - rz; else if (dr > dz) rr = -rq - rz;
+  return [rq, rr];
+}
+function hexPoly(q, r) {
+  const cx = HEX_R * Math.sqrt(3) * (q + r / 2), cy = HEX_R * 1.5 * r, ring = [];
+  for (let i = 0; i <= 6; i++) {
+    const a = Math.PI / 180 * (60 * (i % 6) - 30);
+    ring.push([(cx + HEX_R * Math.cos(a)) / HEX_MX - 77.1, (cy + HEX_R * Math.sin(a)) / HEX_MY + HEX_LAT0]);
+  }
+  return { type: 'Polygon', coordinates: [ring] };
+}
+// sessions and revenue add up across blocks in a cell; rates (occupancy, price, turnover, stay, sensors) are a plain average of its blocks
+const hexAdds = () => S.metric === 's' || S.metric === 'r';
+function hexCells(out) {
+  const cells = new Map();
+  for (const o of out) {
+    if (o.va == null || !o.blk || o.blk.lon == null) continue;
+    if (S.area && o.blk.area !== S.area) continue;
+    const [q, r] = hexOf(o.blk.lon, o.blk.lat), k = q + ',' + r;
+    const c = cells.get(k) || { q, r, sum: 0, n: 0 }; c.sum += o.va; c.n++; cells.set(k, c);
+  }
+  const list = [...cells.values()].map(c => ({ ...c, v: hexAdds() ? c.sum : c.sum / c.n }));
+  const vmax = Math.max(1e-9, ...list.map(c => c.v));
+  return { vmax, feats: list.map(c => {
+    const t = Math.sqrt(Math.max(0, c.v) / vmax), cls = Math.min(6, Math.floor(t * 7));
+    return { type: 'Feature', geometry: hexPoly(c.q, c.r), properties: { c: HEX_PAL[cls], n: c.n, vt: valText(c.v), how: hexAdds() ? 'total of blocks' : 'average of blocks' } };
+  }) };
 }
 function paintMap() {
   paintMetro();
@@ -447,7 +498,10 @@ function paintMap() {
   map.getSource('blocks').setData({ type: 'FeatureCollection', features: S.mode === 'heat' ? heat : dots });
   map.setFilter('area-hi', ['==', ['get', 'name'], S.area || '']);
   map.setPaintProperty('area-fill', 'fill-opacity', ['case', ['==', ['get', 'name'], S.area || ''], 0.07, 0]);
-  map.setLayoutProperty('heat', 'visibility', S.mode === 'heat' ? 'visible' : 'none');
+  map.setLayoutProperty('heat', 'visibility', 'none');
+  const HX = S.mode === 'heat' ? hexCells(out) : { feats: [], vmax: 0 };
+  map.getSource('hex').setData({ type: 'FeatureCollection', features: HX.feats });
+  for (const l of ['hex-fill', 'hex-line']) map.setLayoutProperty(l, 'visibility', S.mode === 'heat' ? 'visible' : 'none');
   map.setLayoutProperty('dots', 'visibility', S.mode === 'heat' ? 'none' : 'visible');
   const lg = $('#legend');
   if (turn) {
@@ -461,6 +515,10 @@ function paintMap() {
       <div class="bar" style="background:linear-gradient(90deg,#F0616D,#7a3a45,#555a63,#2d6b55,#3DDC97)"></div>
       <div class="ends"><span>-25%</span><span>0</span><span>+25%</span></div><div class="note">${S.view === 'blocks' ? 'Line width' : 'Circle size'} = period value.</div>
       <div class="note"><span class="up">${up} gaining</span> · <span class="down">${dn} losing</span>${S.b ? '' : ' · pick a Compare to'}</div>`;
+  } else if (S.mode === 'heat') {
+    lg.innerHTML = `<div>Hex grid (${Math.round(HEX_R * Math.sqrt(3))} m across): ${METRIC_NAME[S.metric]}, ${hexAdds() ? 'total' : 'average'} of blocks in each cell</div>
+      <div class="bar" style="background:linear-gradient(90deg,${HEX_PAL.join(',')})"></div>
+      <div class="ends"><span>low</span><span>${valText(HX.vmax)}</span></div>`;
   } else {
     lg.innerHTML = `<div>${S.mode === 'heat' ? 'Heat' : S.view === 'blocks' ? 'Block color and width' : 'Circle size and color'}: ${METRIC_NAME[S.metric]}</div>
       <div class="bar" style="background:linear-gradient(90deg,${RAMP.join(',')})"></div>
@@ -614,6 +672,7 @@ function exportCsv() {
   const head = [`# RB Corridor Parking Explorer export, ${location.href}`,
     `# period ${F.a.join(' to ')} (${A.nd} clean days)${B ? `, comparison ${F.b.join(' to ')} (${B.nd} clean days)` : ''}; days ${[...F.dows].sort().map(d => DOWN[d]).join(' ')}; hours ${F.h.join('-')}; scope ${scopeName()}`,
     '# per clean day; source Arlington County ParkingMeter/ParkingTransactions (paid sessions, not unique vehicles or visitors)'];
+  if (sensorMetric()) head.push(`# sensor data ${M.sensor.first} to ${M.sensor.through}. ${sensorGap()}`);
   const esc2 = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
   const csv = head.join('\n') + '\n' + [cols, ...rows].map(r => r.map(esc2).join(',')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
@@ -807,6 +866,13 @@ function syncControls() {
   press('#hrp button', b => b.dataset.h === S.h.join(','));
   $('#h0').value = S.h[0]; $('#h1').value = S.h[1];
   press('#metric button', b => b.dataset.m === S.metric);
+  if (M?.sensor) {                                       // say where sensor data stops, and flag a window outside it
+    const out = S.a[0] > M.sensor.through || S.a[1] < M.sensor.first;
+    $('#sennote').hidden = !sensorMetric();
+    $('#sennote').innerHTML = `Sensor data: ${M.sensor.first} to ${M.sensor.through}.` + (out ? ' <span style="color:#F7931A">Your period is outside it, so the map is empty.</span>'
+      : S.a[1] > M.sensor.through ? ` <span style="color:#F7931A">Your period runs past it: sensor figures use days through ${M.sensor.through} only.</span>` : '')
+      + (sensorGap() ? ' ' + sensorGap() : '');
+  }
   press('#scope button', b => b.dataset.s === S.scope);
   press('#modes button', b => b.dataset.v === S.mode);
   $('#modes button[data-v=net]').textContent = S.cmp === 'ly' ? 'YoY' : 'Change';
@@ -857,7 +923,15 @@ function wire() {
   $$('#dowp button').forEach(b => b.onclick = () => { S.dows = new Set([...b.dataset.d].map(Number)); syncControls(); run(); });
   $$('#hrp button').forEach(b => b.onclick = () => { S.h = b.dataset.h.split(',').map(Number); syncControls(); run(); });
   $('#h0').onchange = $('#h1').onchange = () => { const h0 = +$('#h0').value, h1 = +$('#h1').value; S.h = [h0, h1 === h0 ? h0 + 1 : h1 % 24 === h0 ? 24 : h1]; syncControls(); run(); };
-  $$('#metric button').forEach(b => b.onclick = () => { S.metric = b.dataset.m; syncControls(); run(); });
+  $$('#metric button').forEach(b => b.onclick = () => {
+    S.metric = b.dataset.m;
+    // sensor metrics: if the period starts after the county sensor feed ends, jump to the last 13 weeks it covers
+    if (sensorMetric() && S.a[0] > M.sensor.through) {
+      S.a = [addDays(M.sensor.through, -90), M.sensor.through]; S.b = compareRange(S.a);
+      press('#presets button', () => false); clampRanges();
+    }
+    syncControls(); run();
+  });
   $$('#scope button').forEach(b => b.onclick = () => { S.scope = b.dataset.s; syncControls(); run(); });
   $$('#modes button').forEach(b => b.onclick = () => { S.mode = b.dataset.v; syncControls(); paintMap(); writeHash(); });
   $$('#view button[data-w]').forEach(b => b.onclick = () => { S.view = b.dataset.w; syncControls(); paintMap(); writeHash(); });
@@ -991,7 +1065,7 @@ function readHash() {
     M = await mr.json();
     if (!M.sensor) { $$('#metric button').filter(b => b.dataset.m === 'n' || b.dataset.m === 'c').forEach(b => b.remove()); if (S.metric === 'n' || S.metric === 'c') S.metric = 's'; }
     const fx = (id, on, txt) => { const e = $(id); if (!e) return; if (!on) e.remove(); else if (txt) e.querySelector('.dyn').textContent = txt; };
-    fx('#methsen', M.sensor, M.sensor ? ` Sensor data on this site: ${M.sensor.first} to ${M.sensor.through}, ${M.sensor.blocks} blocks.` : '');
+    fx('#methsen', M.sensor, M.sensor ? ` Sensor data on this site: ${M.sensor.first} to ${M.sensor.through}, ${M.sensor.blocks} blocks. ${sensorGap()}` : '');
     const J = M.adjusted;
     fx('#methadj', J, J ? ` Totals for ${J.from} to ${J.to}: ${J.a_rows_changed.toLocaleString()} of ${J.a_rows.toLocaleString()} app sessions re-timed, taking paid app time from ${Math.round(J.a_min_before / 60).toLocaleString()} to ${Math.round(J.a_min_after / 60).toLocaleString()} hours; ${(J.a_rows - J.a_rows_priced).toLocaleString()} sessions sit where the app price was not clear and stay as recorded; ${J.b_free_dropped.toLocaleString()} fee-only sessions dropped and $${Math.round(J.b_fee_cents / 100).toLocaleString()} of app fees removed.` : '');
     $$('.y0').forEach(e => e.textContent = M.first_day.slice(0, 4));

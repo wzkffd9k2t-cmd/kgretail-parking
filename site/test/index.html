@@ -27,7 +27,7 @@ button,select,input{font:inherit;color:inherit}
 #mlabels span{white-space:nowrap}
 @media (min-width:769px) and (max-width:1500px){#mlabels span:not(:first-child):not(:last-child){display:none}}
 header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--s1)}
-header h1{font:700 16px/1 Inter;margin:0;letter-spacing:-.01em}
+header h1{font:700 16px/1 Inter;margin:0;letter-spacing:-.01em;white-space:nowrap}
 header .k{font:500 12px var(--mono);color:var(--acc)}
 header .meta{margin-left:auto;font:500 11px var(--mono);color:var(--mut);white-space:nowrap}
 aside{overflow:auto;border-right:1px solid var(--rule);background:var(--s1);padding:12px 14px 24px}
@@ -106,6 +106,8 @@ tr.clk{cursor:pointer}tr.clk:hover td{background:var(--s2)}
 #layers button{background:none;border:0;padding:7px 12px;cursor:pointer;color:var(--mut);font-weight:600;font-size:12px}
 #layers button+button{border-left:1px solid var(--rule)}
 #layers button[aria-pressed=true]{background:#1d3550;color:#A9CFFF}
+#layers button::before{content:"\25CB  ";font-size:11px}
+#layers button[aria-pressed=true]::before{content:"\25CF  "}
 .testtag{font:600 10px var(--mono);color:var(--bg);background:var(--up);border-radius:4px;padding:2px 6px}
 tr.on td{background:#2a1d0c}
 .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:middle}
@@ -138,7 +140,7 @@ tr.on td{background:#2a1d0c}
 .rng2 label{display:grid;gap:2px;font:500 10px var(--mono);color:var(--mut);text-transform:uppercase;letter-spacing:.05em;min-width:0}
 .rng2.two{grid-template-columns:1fr 1fr}
 .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
-header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:min-content}
 @media (min-width:769px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto auto}#right{grid-column:1/-1;grid-row:4;border-left:0;border-top:1px solid var(--rule);max-height:none;overflow:visible}.app{height:auto;min-height:100vh}#map{height:62vh;min-height:420px}#left{max-height:calc(62vh + 170px);min-height:590px}#mapfoot #legend{flex-basis:210px}}
 /* ---------- phones: portrait up to 768px, and landscape phones (short and not wide) ---------- */
 @media (max-width:768px), (max-height:500px) and (max-width:1000px){
@@ -210,7 +212,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <body>
 <div class="app">
 <header>
-  <div class="ttl"><a class="k" href="https://kgretail.com/" style="text-decoration:none">kgretail.com</a><h1>RB Corridor Parking Explorer</h1><span class="testtag">TEST</span></div>
+  <div class="ttl"><a class="k" href="https://kgretail.com/" style="text-decoration:none">kgretail.com</a><h1>Arlington Parking Meter Explorer</h1><span class="testtag">TEST</span></div>
   <span id="hsum" class="hsum"></span>
   <span class="meta" id="meta">loading</span><span id="hbusy"></span>
   <span class="hbtns"><button id="copylink" title="Copy a link to this exact view">Copy link</button><button id="csv" title="Download the blocks in this view as CSV">CSV</button><button id="methbtn" title="Definitions and data notes">Methodology</button></span>
@@ -254,6 +256,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 
   <h2>Metric</h2>
   <div class="seg" id="metric"><button data-m="s">Sessions / day</button><button data-m="o">Paid occupancy</button><button data-m="r">Revenue / day</button><button data-m="p">Price $/hr</button><button data-m="t">Turnover</button><button data-m="d">Avg stay</button><button data-m="n" title="County in-ground sensors: share of sensor-covered space-time that was occupied, paid or not. Dec 31 2023 on.">Sensor occupancy</button><button data-m="c" title="Paid minutes / sensor-occupied minutes, same zones and hours. Read it inside meter hours.">Paid share</button></div>
+  <div class="note" id="sennote" hidden></div>
 
   <h2>Area</h2>
   <div class="seg" id="scope"><button data-s="rb">RB Corridor</button><button data-s="all">County-wide</button></div>
@@ -263,7 +266,7 @@ header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 <div id="map">
   <div id="modes"><button data-v="volume">Volume</button><button data-v="net">Net</button><button data-v="gain">Gaining</button><button data-v="loss">Losing</button><button data-v="heat">Heat</button><button data-v="turn" title="Paid cars per space per day: who turns most">Turnover</button></div>
   <div id="view"><button data-w="dots">Dots</button><button data-w="blocks">Blocks</button></div>
-  <div id="layers"><button data-l="metro" class="lt" title="WMATA station exits per day">Metro</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
+  <div id="layers"><button data-l="metro" class="lt" title="Show or hide Metro station rings and names (WMATA exits per day)">Metro rings</button><button data-l="traffic" class="lt" title="VDOT cars per day on metered streets">Traffic</button></div>
   <div id="legend"></div>
   <div id="busy">starting</div>
   <div id="playbadge" hidden></div>

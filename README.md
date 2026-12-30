@@ -58,6 +58,9 @@ The test site (`/rb-parking/test/`, `serve/manifest-test.json`) is built with tw
   repaired ones sit beside them in `agg/*_adj`. Method, tests and limits are in the docstring of `appfix.py`.
 - **County parking sensors.** `sensors.py` reads Arlington's Performance Parking History (hourly occupancy by curb
   zone, from Dec 31 2023) and puts occupied time next to paid time for the same zones and hours.
+  **Known gap:** the county's public file stops at July 11 2026 (checked Dec 30 2026). The county says the sensors
+  still work, the publishing step broke, and it expects to backfill. Treat later dates as missing, not as zero. The
+  test site shows the gap note until the file catches up to within three weeks of the parking data.
 
 `ADJUST_LIVE` and `SENSORS_LIVE` in `config.py` are off. Turn them on only when the test site has been approved.
 
