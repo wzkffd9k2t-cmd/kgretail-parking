@@ -1,4 +1,4 @@
-/* Arlington Parking Meter Explorer, Phase 1.
+/* RB Corridor Parking Explorer, Phase 1.
  * Data: /rb-parking/data/manifest.json + hashed Parquet files (R2 via the kgretail-parking Worker, same origin, public).
  * Engine: DuckDB-Wasm in a Web Worker. Small tables load at startup; hourly year files and the monthly cube load on
  * first use into in-memory tables, so every later filter change is a local query.
@@ -666,7 +666,7 @@ function exportCsv() {
       sp ? (s / sp).toFixed(3) : '', o.sa.s ? (o.sa.o / o.sa.s).toFixed(1) : '', o.sa.o >= 600 ? ((o.sa.r / 100) / (o.sa.o / 60)).toFixed(2) : '',
       B ? (o.sb.s / B.nd).toFixed(2) : '', o.chg != null ? (o.chg * 100).toFixed(1) : '', o.st || ''];
   });
-  const head = [`# Arlington Parking Meter Explorer export, ${location.href}`,
+  const head = [`# RB Corridor Parking Explorer export, ${location.href}`,
     `# period ${F.a.join(' to ')} (${A.nd} clean days)${B ? `, comparison ${F.b.join(' to ')} (${B.nd} clean days)` : ''}; days ${[...F.dows].sort().map(d => DOWN[d]).join(' ')}; hours ${F.h.join('-')}; scope ${scopeName()}`,
     '# per clean day; source Arlington County ParkingMeter/ParkingTransactions (paid sessions, not unique vehicles or visitors)'];
   const esc2 = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
