@@ -1,5 +1,5 @@
 /**
- * /rb-parking/data/* -> R2 bucket (binding PARKING), key prefix serve/. Public, same origin as the app, so no CORS.
+ * /arlington-parking/data/* (and /rb-parking/data/*) -> R2 bucket (binding PARKING), key prefix serve/. Public, same origin as the app, so no CORS.
  *
  * DuckDB-Wasm reads Parquet with HTTP Range requests (footer first, then only the row groups/columns a query needs),
  * so this handler must answer HEAD with Content-Length + Accept-Ranges and GET Range with 206 + Content-Range.

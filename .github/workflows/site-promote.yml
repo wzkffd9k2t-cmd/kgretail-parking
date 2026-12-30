@@ -1,4 +1,4 @@
-# Copies the test site (R2 app-test/) over the live site (R2 app/) -> kgretail.com/rb-parking/
+# Copies the test site (R2 app-test/) over the live site (R2 app/) -> kgretail.com/arlington-parking/
 # Run only when KG approves the test site. Type PROMOTE to confirm.
 name: Site promote test to live
 

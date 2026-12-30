@@ -3,7 +3,10 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-09",
   // Route, not Custom Domain: kgretail.com itself stays on the kgretail-landing Worker.
-  "routes": [{ "pattern": "kgretail.com/rb-parking*", "zone_name": "kgretail.com" }],
+  "routes": [
+    { "pattern": "kgretail.com/arlington-parking*", "zone_name": "kgretail.com" },
+    { "pattern": "kgretail.com/rb-parking*", "zone_name": "kgretail.com" }   // old address: redirects, data and test site
+  ],
   "workers_dev": false,
   "assets": {
     "directory": "./public",

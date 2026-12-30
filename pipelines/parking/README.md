@@ -1,6 +1,6 @@
 # Pipeline (see the repo README for deploy)
 
-Python + DuckDB ETL for kgretail.com/rb-parking. Setup, deploy and local testing are in the repo root README.md.
+Python + DuckDB ETL for kgretail.com/arlington-parking. Setup, deploy and local testing are in the repo root README.md.
 
 ## Files
 
