@@ -1,4 +1,4 @@
-# kgretail-parking: RB Corridor Parking Explorer
+# kgretail-parking: Arlington Parking Meter Explorer
 
 Public app at **kgretail.com/arlington-parking/**. Its own Worker (`kgretail-parking`) on the route `kgretail.com/arlington-parking*`.
 A Worker route takes precedence over a Custom Domain on the same hostname, so the `kgretail-landing` Worker that serves

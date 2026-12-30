@@ -1,4 +1,4 @@
-/* RB Corridor Parking Explorer, Phase 1.
+/* Arlington Parking Meter Explorer, Phase 1.
  * Data: /rb-parking/data/manifest.json + hashed Parquet files (R2 via the kgretail-parking Worker, same origin, public).
  * Engine: DuckDB-Wasm in a Web Worker. Small tables load at startup; hourly year files and the monthly cube load on
  * first use into in-memory tables, so every later filter change is a local query.

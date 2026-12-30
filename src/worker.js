@@ -1,5 +1,5 @@
 /**
- * kgretail-parking: public RB Corridor Parking Explorer.
+ * kgretail-parking: public Arlington Parking Meter Explorer.
  * Routes kgretail.com/arlington-parking* and kgretail.com/rb-parking* (a route beats the kgretail-landing Custom Domain
  * on the same hostname).
  *
