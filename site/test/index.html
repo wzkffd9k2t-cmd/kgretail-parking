@@ -27,7 +27,7 @@ button,select,input{font:inherit;color:inherit}
 #mlabels span{white-space:nowrap}
 @media (min-width:769px) and (max-width:1500px){#mlabels span:not(:first-child):not(:last-child){display:none}}
 header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--s1)}
-header h1{font:700 16px/1 Inter;margin:0;letter-spacing:-.01em}
+header h1{font:700 16px/1 Inter;margin:0;letter-spacing:-.01em;white-space:nowrap}
 header .k{font:500 12px var(--mono);color:var(--acc)}
 header .meta{margin-left:auto;font:500 11px var(--mono);color:var(--mut);white-space:nowrap}
 aside{overflow:auto;border-right:1px solid var(--rule);background:var(--s1);padding:12px 14px 24px}
@@ -140,7 +140,7 @@ tr.on td{background:#2a1d0c}
 .rng2 label{display:grid;gap:2px;font:500 10px var(--mono);color:var(--mut);text-transform:uppercase;letter-spacing:.05em;min-width:0}
 .rng2.two{grid-template-columns:1fr 1fr}
 .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
-header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+header .ttl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:min-content}
 @media (min-width:769px) and (max-width:1100px){.app{grid-template-columns:270px 1fr;grid-template-rows:52px 1fr auto auto}#right{grid-column:1/-1;grid-row:4;border-left:0;border-top:1px solid var(--rule);max-height:none;overflow:visible}.app{height:auto;min-height:100vh}#map{height:62vh;min-height:420px}#left{max-height:calc(62vh + 170px);min-height:590px}#mapfoot #legend{flex-basis:210px}}
 /* ---------- phones: portrait up to 768px, and landscape phones (short and not wide) ---------- */
 @media (max-width:768px), (max-height:500px) and (max-width:1000px){
